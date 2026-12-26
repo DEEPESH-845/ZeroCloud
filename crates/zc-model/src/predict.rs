@@ -574,6 +574,7 @@ mod tests {
                 error_pct: None,
                 within_range: None,
                 implied_prefill_scale: None,
+                f32_kernel: None,
             })
             .collect();
         let after = predict_with(
@@ -864,6 +865,7 @@ mod tests {
                 error_pct: None,
                 within_range: None,
                 implied_prefill_scale: None,
+                f32_kernel: None,
             })
             .collect();
         let fit = Fit::from_records(&records);
@@ -902,6 +904,7 @@ mod tests {
             error_pct: None,
             within_range: None,
             implied_prefill_scale: None,
+            f32_kernel: None,
         };
         // 8x apart, the spread seen on the real macOS-VM pair.
         let fit = Fit::from_records(&[rec(0.11), rec(0.92), rec(0.11), rec(0.92)]);

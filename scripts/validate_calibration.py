@@ -32,7 +32,11 @@ REQUIRED = [
     "implied_eta", "implied_prefill_scale", "active_params", "error_pct",
     "within_range",
 ]
-ALLOWED = set(REQUIRED)
+# Written since v0.2. Optional, because installed v0.1.0 binaries still share
+# records without it, and their decode figures are good.
+OPTIONAL = ["f32_kernel"]
+ALLOWED = set(REQUIRED) | set(OPTIONAL)
+F32_KERNELS = {"neon-fma", "avx2-fma", "mul-add"}
 
 # Bounds a schema cannot express. Wide on purpose: the job is to reject the
 # physically impossible, not to have an opinion about what hardware exists.
@@ -67,6 +71,10 @@ def check_record(rec, where, out):
         out.append(f"{where}: unknown field(s) {sorted(extra)}")
     if rec["virt"] not in VIRT:
         out.append(f"{where}: virt {rec['virt']!r} not one of {sorted(VIRT)}")
+    if "f32_kernel" in rec and rec["f32_kernel"] not in F32_KERNELS:
+        out.append(
+            f"{where}: f32_kernel {rec['f32_kernel']!r} not one of {sorted(F32_KERNELS)}"
+        )
     for key, (lo, hi) in RANGES.items():
         v = rec[key]
         if not isinstance(v, (int, float)) or isinstance(v, bool) or not (lo < v <= hi):
@@ -183,6 +191,8 @@ def self_test():
     case("within_range contradicts its own bounds", {**GOOD, "within_range": False}, False)
     case("impossible eta", {**GOOD, "implied_eta": 2.0}, False)
     case("unknown virt", {**GOOD, "virt": "xen"}, False)
+    case("a known f32 kernel", {**GOOD, "f32_kernel": "avx2-fma"}, True)
+    case("unknown f32 kernel", {**GOOD, "f32_kernel": "soft"}, False)
     case("smuggled field", {**GOOD, "note": "trust me"}, False)
     case("missing error_pct", {k: v for k, v in GOOD.items() if k != "error_pct"}, False)
 

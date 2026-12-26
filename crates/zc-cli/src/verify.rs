@@ -257,6 +257,7 @@ pub fn run(
         m.hw.vram_bw_gbs,
         m.hw.disk_gbs,
         m.hw.gflops,
+        m.compute.f32_kernel,
         m.hw.threads,
         kv.tag(),
         // What the runtime actually ran with, not what we asked for: llama.cpp

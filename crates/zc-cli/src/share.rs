@@ -39,6 +39,7 @@ const FIELDS: &[&str] = &[
     "vram_bw_gbs",
     "disk_bw_gbs",
     "gflops",
+    "f32_kernel",
     "threads",
     "kv",
     "model",
@@ -266,7 +267,7 @@ mod tests {
     /// A real record, copied verbatim from `data/calibration/gate.jsonl`.
     /// Using a synthetic one would let the field list in `FIELDS` drift away
     /// from what `zc verify` actually writes without any test noticing.
-    const REC: &str = r#"{"hw":"8bc574063a10f63c","os":"macos","virt":"none","backend":"Metal","runtime":"ollama","ram_bw_gbs":126.55,"vram_bw_gbs":0.00,"disk_bw_gbs":26.65,"gflops":427.6,"threads":4,"kv":"f16","model":"qwen3:1.7b","quant":"Q4_K_M","ctx":4096,"prompt_tokens":979,"eval_tokens":128,"predicted_lo":34.409,"predicted_hi":80.287,"actual_decode_tok_s":85.831,"actual_prefill_tok_s":2750.43,"assumed_eta":0.6160,"implied_eta":0.9220,"implied_prefill_scale":26.1399,"active_params":2031739904,"error_pct":-33.2,"within_range":false}"#;
+    const REC: &str = r#"{"hw":"8bc574063a10f63c","os":"macos","virt":"none","backend":"Metal","runtime":"ollama","ram_bw_gbs":126.55,"vram_bw_gbs":0.00,"disk_bw_gbs":26.65,"gflops":427.6,"f32_kernel":"neon-fma","threads":4,"kv":"f16","model":"qwen3:1.7b","quant":"Q4_K_M","ctx":4096,"prompt_tokens":979,"eval_tokens":128,"predicted_lo":34.409,"predicted_hi":80.287,"actual_decode_tok_s":85.831,"actual_prefill_tok_s":2750.43,"assumed_eta":0.6160,"implied_eta":0.9220,"implied_prefill_scale":26.1399,"active_params":2031739904,"error_pct":-33.2,"within_range":false}"#;
 
     /// Percent-decode, written here rather than imported so the test is a
     /// genuine independent check of `encode` rather than its mirror image.

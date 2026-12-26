@@ -142,11 +142,12 @@ pub fn render(r: &Report) -> String {
     }
     o.push_str("]},");
     o.push_str(&format!(
-        "\"compute\":{{\"gflops_1t\":{},\"gflops_nt\":{},\"int8_gops_nt\":{},\"int8_ratio\":{},\"threads\":{}}},",
+        "\"compute\":{{\"gflops_1t\":{},\"gflops_nt\":{},\"int8_gops_nt\":{},\"int8_ratio\":{},\"f32_kernel\":\"{}\",\"threads\":{}}},",
         num(r.compute.gflops_1t),
         num(r.compute.gflops_nt),
         num(r.compute.int8_gops_nt),
         num(r.compute.int8_ratio),
+        r.compute.f32_kernel,
         r.compute.threads,
     ));
     match r.disk {

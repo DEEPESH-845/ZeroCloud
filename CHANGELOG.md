@@ -16,6 +16,18 @@ Entries name the *symptom*, because that is what a user recognises.
 
 ### Fixed
 
+- **Compute speed read about 100 times too low on Intel and AMD machines.** The
+  f32 benchmark asked for a fused multiply-add, which the x86-64 baseline a
+  released binary targets does not have, so it timed a software emulation
+  instead. A four-thread Xeon read 2.5 GFLOPS and now reads about 330. Apple
+  Silicon was always right. Decode speed predictions never used this number and
+  do not move.
+- **Time to first token could be many times too optimistic on ARM CPUs.** It was
+  scaled by records from x86 machines whose compute speed was wrong as above.
+  Records now name the benchmark that produced them (`f32_kernel`), and older
+  ones without a name no longer set time to first token outside Metal. Until a
+  machine runs the fixed `zc verify`, CPU rows print `-` there, as the project's
+  rule requires.
 - **Interrupting `zc check` no longer leaves 512 MiB on your disk.** The disk
   benchmark creates a scratch file when it cannot find a large existing one,
   and removed it with a `Drop` guard — which does not run when a signal kills
