@@ -290,7 +290,7 @@ hardware, and every one of them is invisible.
 </details>
 
 A two-second benchmark catches all of them at once. `zc` measures RAM bandwidth
-(STREAM triad, above cache), disk (O_DIRECT / F_NOCACHE random reads on *the
+(multi-threaded reads, above cache), disk (O_DIRECT / F_NOCACHE random reads on *the
 volume your models live on*), and compute (tiled f32 and int8 GEMM), then does
 the memory-bound arithmetic:
 
