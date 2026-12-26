@@ -74,6 +74,16 @@ def main():
             all(home not in p for p in paths),
             str(paths),
         )
+        # v0.1.0 shipped an x86 binary whose f32 benchmark ran on a software
+        # FMA and read 0.65 GFLOPS per thread. No CPU that can run a local
+        # model is under 2, so this catches that without knowing the hardware.
+        # Only the release binary can fail this way, which is why it is here.
+        comp = doc["measured"]["compute"]
+        check(
+            "f32 benchmark runs on real instructions",
+            comp["gflops_1t"] > 2.0 and comp["f32_kernel"] in ("neon-fma", "avx2-fma", "mul-add"),
+            f"{comp['gflops_1t']} GFLOPS 1t via {comp['f32_kernel']}",
+        )
         # An unmeasured value must be null, never a substituted number.
         rows = doc["models"]
         ok = all(("ttft_s" in r) for r in rows)

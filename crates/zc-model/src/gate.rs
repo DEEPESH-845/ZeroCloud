@@ -181,6 +181,7 @@ mod tests {
             error_pct: Some(err),
             within_range: Some(within),
             implied_prefill_scale: None,
+            f32_kernel: None,
         }
     }
 

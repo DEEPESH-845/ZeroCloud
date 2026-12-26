@@ -53,6 +53,27 @@ pub struct Record {
     /// because real prefill runs on the GPU or through int8 kernels that our
     /// portable f32 benchmark cannot reach. It is a device/path ratio.
     pub implied_prefill_scale: Option<f64>,
+    /// Which f32 benchmark `implied_prefill_scale` was divided by. Absent in
+    /// records from v0.1.0 and earlier; see [`Record::prefill_is_comparable`].
+    pub f32_kernel: Option<String>,
+}
+
+impl Record {
+    /// Whether this record's prefill scale can be used on another machine.
+    ///
+    /// The scale is `actual prefill / measured f32 peak`, so it is only as good
+    /// as the peak. v0.1.0 measured that peak with a software-emulated FMA on
+    /// every x86-64 machine, reading about 100x low, which made the scale about
+    /// 100x high. It cancelled out between two x86 machines and nowhere else:
+    /// an ARM machine predicting from those records was told its prompts would
+    /// process many times faster than they do.
+    ///
+    /// A record naming its kernel is trusted. One without a name is trusted on
+    /// Metal only, because Metal here means Apple Silicon and ARM64 always had
+    /// the instruction. Decode is untouched: it never reads the f32 figure.
+    pub fn prefill_is_comparable(&self) -> bool {
+        self.f32_kernel.is_some() || self.backend == "Metal"
+    }
 }
 
 /// How much evidence stands behind a fitted coefficient.
@@ -223,6 +244,7 @@ pub fn parse_record(line: &str) -> Option<Record> {
         within_range: json::boolean(line, "within_range"),
         implied_prefill_scale: json::number(line, "implied_prefill_scale")
             .filter(|v| v.is_finite() && *v > 0.0),
+        f32_kernel: json::string(line, "f32_kernel"),
     })
 }
 
@@ -362,6 +384,7 @@ impl Fit {
         let mut prefill_vals: HashMap<String, (Vec<f64>, HashSet<&str>)> = HashMap::new();
         for r in records {
             if let Some(v) = r.implied_prefill_scale
+                && r.prefill_is_comparable()
                 && v.is_finite()
                 && v > 0.0
                 && v < 1000.0
@@ -556,6 +579,7 @@ mod tests {
             error_pct: None,
             within_range: None,
             implied_prefill_scale: None,
+            f32_kernel: None,
         }
     }
 
@@ -570,6 +594,7 @@ mod tests {
     fn rec_p(backend: &str, quant: &str, eta: f64, scale: f64) -> Record {
         Record {
             implied_prefill_scale: Some(scale),
+            f32_kernel: Some("mul-add".into()),
             ..rec(backend, quant, eta)
         }
     }
@@ -606,6 +631,34 @@ mod tests {
 
         // No cross-backend fallback: a CPU measurement says nothing about GPU.
         assert!(fit.prefill_scale("Cuda").is_none());
+    }
+
+    /// v0.1.0 records from x86 machines carry a prefill scale divided by a
+    /// software-emulated FMA. They must not set anyone's TTFT, and must keep
+    /// contributing the decode measurement, which was never affected.
+    #[test]
+    fn a_prefill_scale_with_no_named_kernel_counts_on_metal_only() {
+        let old = |backend: &str| Record {
+            f32_kernel: None,
+            ..rec_p(backend, "Q8_0", 0.62, 120.0)
+        };
+        assert!(Fit::from_records(&[old("Cpu")]).prefill_scale("Cpu").is_none());
+        assert!(Fit::from_records(&[old("Discrete")]).prefill_scale("Discrete").is_none());
+        assert!(Fit::from_records(&[old("Metal")]).prefill_scale("Metal").is_some());
+        assert_eq!(Fit::from_records(&[old("Cpu")]).summary()[0].1.samples, 1);
+
+        // One named record is evidence, and the unnamed one beside it is not.
+        let mixed = [old("Cpu"), rec_p("Cpu", "Q8_0", 0.62, 3.0)];
+        let s = Fit::from_records(&mixed).prefill_scale("Cpu").expect("named record");
+        assert!((s.eta - 3.0).abs() < 1e-9, "{}", s.eta);
+        assert_eq!(s.samples, 1);
+    }
+
+    /// The kernel name must survive the round trip through a record line.
+    #[test]
+    fn the_kernel_name_is_parsed() {
+        let line = r#"{"hw":"a","backend":"Cpu","quant":"Q8_0","implied_eta":0.6,"implied_prefill_scale":2.0,"f32_kernel":"avx2-fma"}"#;
+        assert_eq!(parse_record(line).unwrap().f32_kernel.as_deref(), Some("avx2-fma"));
     }
 
     /// Same robustness requirement as decode: one throttled run must not move
