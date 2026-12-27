@@ -20,9 +20,8 @@ curl -fsSL https://raw.githubusercontent.com/DEEPESH-845/ZeroCloud/main/install.
 
 Windows: `zc-x86_64-pc-windows-msvc.exe` from the GitHub releases page.
 
-The v0.1.0 release has `zc check --json`, but not `zc serve` or
-`zc plan --json`. If a command here is refused, run `zc --help` and use what
-that build lists; `zc plan` without `--json` prints the same answer as text.
+`zc serve` and `zc plan --json` need v0.2.0 or newer. On v0.1.0, offer to
+update, or use `zc plan` without `--json`, which prints the same answer as text.
 
 ## What can this machine run?
 

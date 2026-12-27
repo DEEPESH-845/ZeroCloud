@@ -8,6 +8,11 @@ Entries name the *symptom*, because that is what a user recognises.
 
 ## [Unreleased]
 
+## [0.2.0] — 2026-12-27
+
+Numbers that were guessed are now measured or left blank, and AI agents can ask
+`zc` directly.
+
 ### Changed
 
 - The crates are published as `zerocloud-*` (`zc-tui` was taken on
@@ -90,6 +95,14 @@ Entries name the *symptom*, because that is what a user recognises.
   `crossterm` stays reachable from `zerocloud-tui` alone.
 - `scripts/signal_smoke.py` and `crates/zc-model/tests/fuzz.rs`.
 
+### Known limitations
+
+- **The accuracy gate is still open: 1 of 2 bare-metal machines.** `zc gate`
+  prints the current figures. Closing it takes a second physical computer
+  running `zc verify`, then `zc share`.
+- The new Windows hardware detection passes CI on a Windows runner. Nobody has
+  compared what it reports with a physical Windows PC.
+
 ## [0.1.0] — 2026-08-20
 
 First release. `zc` measures your machine and predicts what local models will
@@ -130,5 +143,6 @@ do on it.
 - The interactive table has never been run by a human on Windows or Linux. CI
   exercises the unit tests and the non-terminal contracts on both.
 
-[Unreleased]: https://github.com/DEEPESH-845/ZeroCloud/compare/v0.1.0...HEAD
+[Unreleased]: https://github.com/DEEPESH-845/ZeroCloud/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/DEEPESH-845/ZeroCloud/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/DEEPESH-845/ZeroCloud/releases/tag/v0.1.0
