@@ -103,7 +103,9 @@ jobs:
         if: runner.os == 'Windows'
         run: |
           curl -fsSL -o ollama.zip https://github.com/ollama/ollama/releases/latest/download/ollama-windows-amd64.zip
-          unzip -q ollama.zip -d "$HOME/ollama"
+          # The runner has no unzip, and Git Bash's own tar cannot read a zip.
+          mkdir -p "$HOME/ollama"
+          /c/Windows/System32/tar.exe -xf ollama.zip -C "$(cygpath -w "$HOME/ollama")"
           echo "$HOME/ollama" >> "$GITHUB_PATH"
 
       - name: start ollama
