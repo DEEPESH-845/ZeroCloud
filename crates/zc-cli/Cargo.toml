@@ -15,12 +15,12 @@ name = "zc"
 path = "src/main.rs"
 
 [dependencies]
-zerocloud-probe = { path = "../zc-probe", version = "0.1.0" }
-zerocloud-bench = { path = "../zc-bench", version = "0.1.0" }
-zerocloud-model = { path = "../zc-model", version = "0.1.0" }
-zerocloud-runtime = { path = "../zc-runtime", version = "0.1.0" }
-zerocloud-report = { path = "../zc-report", version = "0.1.0" }
-zerocloud-tui = { path = "../zc-tui", version = "0.1.0" }
+zerocloud-probe = { path = "../zc-probe", version = "0.2.0" }
+zerocloud-bench = { path = "../zc-bench", version = "0.2.0" }
+zerocloud-model = { path = "../zc-model", version = "0.2.0" }
+zerocloud-runtime = { path = "../zc-runtime", version = "0.2.0" }
+zerocloud-report = { path = "../zc-report", version = "0.2.0" }
+zerocloud-tui = { path = "../zc-tui", version = "0.2.0" }
 
 # Only for restoring the default SIGPIPE disposition. Rust's runtime ignores
 # SIGPIPE so that writes return EPIPE, which `println!` then panics on -- so

@@ -325,14 +325,14 @@ dependencies = [
 
 [[package]]
 name = "zerocloud-bench"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "libc",
 ]
 
 [[package]]
 name = "zerocloud-cli"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "libc",
  "zerocloud-bench",
@@ -345,11 +345,11 @@ dependencies = [
 
 [[package]]
 name = "zerocloud-model"
-version = "0.1.0"
+version = "0.2.0"
 
 [[package]]
 name = "zerocloud-probe"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "libc",
  "windows-sys",
@@ -357,7 +357,7 @@ dependencies = [
 
 [[package]]
 name = "zerocloud-report"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "zerocloud-bench",
  "zerocloud-model",
@@ -366,14 +366,14 @@ dependencies = [
 
 [[package]]
 name = "zerocloud-runtime"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "zerocloud-model",
 ]
 
 [[package]]
 name = "zerocloud-tui"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "crossterm",
  "zerocloud-bench",
