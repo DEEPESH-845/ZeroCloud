@@ -33,7 +33,7 @@ a null is unmeasured, never zero. The first call benchmarks the machine.";
 
 const TOOLS: &str = r#"{"tools":[
 {"name":"check","title":"What can this machine run?",
-"description":"Measured hardware plus a ranked prediction per catalog model: verdict (good, usable, slow, wont_fit), decode tokens/s as a low-high range, max context, time to first token (null until measured), and confidence. The first call benchmarks this machine, which takes a few seconds to about a minute; later calls reuse that measurement.",
+"description":"Measured hardware plus a ranked prediction per catalog model: verdict (good, usable, slow, wont_fit, or unknown when it fits but its speed is not known), decode tokens/s as a low-high range, max context, time to first token (null until measured), and confidence. The first call benchmarks this machine, which takes a few seconds to about a minute; later calls reuse that measurement.",
 "inputSchema":{"type":"object","properties":{
 "model":{"type":"string","description":"Only models whose catalog id contains this, e.g. qwen3"},
 "top":{"type":"integer","minimum":1,"description":"Row limit after ranking. Default 20; unlimited with all_quants unless given."},

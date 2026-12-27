@@ -69,6 +69,9 @@ Entries name the *symptom*, because that is what a user recognises.
   every MCP revision from 2024-11-05 to the stateless 2026-07-28. Loopback
   only, GET only, and a non-loopback `Host` is refused against DNS rebinding.
 - `zc plan --json`.
+- **`skills/zerocloud/SKILL.md`: instructions a coding agent can load**, so it
+  measures the machine before suggesting a local model and reports an unmeasured
+  value as unknown. The contract test runs its commands and checks its fields.
 - **`zc check --card` prints a link to a shareable card of your result.** The
   page is static, on GitHub Pages, and reads the result from the link's `#`
   fragment, which browsers never send to a server -- so nothing is uploaded.
