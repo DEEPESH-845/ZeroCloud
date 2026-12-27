@@ -75,6 +75,29 @@ You can also drop a JSON file into your own config directory
 Support/zerocloud/models/` on macOS, `%APPDATA%\zerocloud\models\` on Windows)
 to test it without rebuilding.
 
+## Add a GPU
+
+If `zc check` says your card's bandwidth is unknown, it needs one row in
+`TABLE` in `crates/zc-probe/src/gpu.rs`: the name as the driver reports it in
+lower case, the desktop figure and the laptop figure, in GB/s. Put a longer name
+above any shorter one it contains (`"4070 ti super"` before `"4070"`), use `None`
+for a figure you cannot source, and take the lower one if a name covers several
+memory configurations. Link the source in the pull request, then run
+`cargo test -p zerocloud-probe`.
+
+If the card is not listed at all, or its VRAM is wrong, the detector is at
+fault. Each one (`nvidia-smi`, Linux sysfs, Windows registry, macOS
+`system_profiler`) has a parser in the same file that takes the tool's text, so
+the fix starts as a test holding the output your machine printed.
+
+## Add a runtime
+
+`zc verify` reads timings from Ollama, llama.cpp and LM Studio. A new one is a
+file in `crates/zc-runtime/src/` implementing the `Runtime` trait; `llamacpp.rs`
+is the shortest to copy. It must report speeds the runtime itself measured,
+never wall-clock time around the request. `tests/mock_runtimes.rs` serves
+recorded responses, so you can test it without the runtime installed.
+
 ## Report a wrong prediction
 
 Open an issue with the output of `zc verify` and `zc doctor`. `zc doctor` is
