@@ -47,8 +47,8 @@ pub fn payload(r: &Report) -> String {
                 escape(row.model_id),
                 escape(&row.quant.name),
                 verdict_tag(p.verdict),
-                num(p.decode_tok_s.0),
-                num(p.decode_tok_s.1),
+                num(p.decode_tok_s.map_or(f64::NAN, |d| d.0)),
+                num(p.decode_tok_s.map_or(f64::NAN, |d| d.1)),
                 p.max_context,
                 p.confidence.label(),
             )

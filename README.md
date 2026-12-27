@@ -131,7 +131,7 @@ $ zc
 
   weights       17.35 GiB    84% resident in RAM
   spill          2.78 GiB    streams at 5.0 GB/s
-  bandwidth       129 GB/s   measured on this machine
+  bandwidth       129 GB/s   RAM, measured on this machine
   eta           0.875        fitted, confidence low
   context          2K        KV f16 at 0.09 MiB/token
   TTFT           1.2s        for a 2048-token prompt
@@ -178,8 +178,7 @@ $ zc plan qwen3-8b --context 32K
 
   GiB is memory, however it is provided -- RAM, VRAM or unified.
   'needs' is the bandwidth for 10 tok/s at eta 0.875, low confidence.
-  Bandwidth is checkable against a spec sheet. A GPU model name
-  would be a lookup, and this tool puts no lookup under a number.
+  It is a figure to check a spec sheet against, not a GPU to buy.
 ```
 
 The bandwidth figure is the interesting one. Decode is memory-bound — every
@@ -304,13 +303,26 @@ max_ctx  = (usable − weights − compute_buffers) / kv_bytes_per_token
 which is what `zc verify` collects and what
 `crates/zc-model/data/calibration/gate.jsonl` holds.
 
+**One input is looked up: a discrete GPU's memory bandwidth.** `zc` has no
+driver toolchain to measure it with, so it uses the published figure for the
+card, with laptop parts listed separately from their desktop namesakes. The
+report says so, and confidence is capped at `low`. A card that is not in the
+table still gets its fit and context, and its speed prints as `-`. No
+discrete-GPU run is in the calibration set yet, so one would be
+[worth a great deal](#the-one-thing-this-project-needs).
+
+[llmfit](https://github.com/AlexsJones/llmfit) answers a similar question, is far
+more widely used, and also samples RAM bandwidth. What `zc` adds is a disk and a
+compute measurement, and a range whose width comes from recorded runs.
+
 ---
 
 ## Every number is checkable
 
 > **A number is measured, derived from measured inputs, or printed as `-`.**
 
-No fallback constants. TTFT stays `-` until a real run on your backend has been
+No fallback constants. A failed disk benchmark or an unlisted GPU costs you the
+speeds that depend on it, not the truth of the others. TTFT stays `-` until a real run on your backend has been
 measured, because deriving it from a CPU benchmark was measured to be wrong by
 10–40x. Predictions are ranges, never points, and each carries the confidence
 tier its evidence earns. Ranges narrow as the dataset grows; they are never
@@ -468,6 +480,7 @@ The highest-value contributions need no Rust:
   hardware is worth more than another fast laptop.
 - **Add a model.** One JSON file in `crates/zc-model/data/models/`. Nothing
   else to touch.
+- **Add a GPU.** One line in a table, with a link to the published figure.
 - **Report a bad prediction.** `zc verify` prints predicted vs actual; paste it
   with `zc doctor` output. A prediction that was wrong is data, not a
   complaint.

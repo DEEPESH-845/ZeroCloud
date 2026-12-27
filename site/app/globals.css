@@ -189,7 +189,7 @@ footer a{color:#D8DDE3;display:inline-block;padding-block:8px}
 .card-table td small{display:block;font:12px var(--mono);color:var(--ink-3);margin-top:2px}
 .card-table .v{display:inline-block;min-width:3.4em;font:700 12px var(--mono)}
 .card-table .v-good,.card-table .v-usable{color:var(--ok)}
-.card-table .v-slow{color:var(--amber)}
+.card-table .v-slow,.card-table .v-unknown{color:var(--amber)}
 .card-table .v-wont_fit{color:#B4432A}
 .range-n{font:14px var(--mono);white-space:nowrap}
 .range{display:block;position:relative;height:4px;margin-top:8px;background:var(--paper-2);border-radius:2px;min-width:120px}

@@ -69,10 +69,11 @@ pub struct Report<'a> {
     /// number on CPU, the all-core peak on unified memory.
     pub ram_bw_gbs: f64,
     /// VRAM bandwidth of the card predictions run against, GB/s. 0 when there
-    /// is none. Always a table lookup today, which both renderers must say.
-    pub vram_bw_gbs: f64,
+    /// is none, `None` when the card is not in the table. Always a table lookup
+    /// today, which both renderers must say.
+    pub vram_bw_gbs: Option<f64>,
     pub vram_bytes: u64,
-    pub disk_gbs: f64,
+    pub disk_gbs: Option<f64>,
     pub budget_idle: u64,
     pub budget_now: u64,
     pub assumptions: Assumptions,
@@ -145,6 +146,7 @@ pub fn verdict_tag(v: Verdict) -> &'static str {
         Verdict::Usable => "usable",
         Verdict::Slow => "slow",
         Verdict::WontFit => "wont_fit",
+        Verdict::Unknown => "unknown",
     }
 }
 
@@ -196,9 +198,13 @@ pub fn rank(row: &Row) -> (u8, i64, i64) {
         Verdict::Good => 0,
         Verdict::Usable => 1,
         Verdict::Slow => 2,
-        Verdict::WontFit => 3,
+        // Speed unknown. One that needs no disk is still the better answer, and
+        // `best_per_model` would otherwise pick the largest file regardless.
+        Verdict::Unknown if p.resident_fraction >= 0.999 => 3,
+        Verdict::Unknown => 4,
+        Verdict::WontFit => 5,
     };
-    let mid = (p.decode_tok_s.0 + p.decode_tok_s.1) / 2.0;
+    let mid = p.decode_tok_s.map_or(0.0, |(lo, hi)| (lo + hi) / 2.0);
     (verdict, -(mid * 1000.0) as i64, -(p.max_context as i64))
 }
 
@@ -308,10 +314,9 @@ pub fn best_per_model_indices(rows: &[Row], idx: &[usize]) -> Vec<usize> {
 /// How a decode range is written. Shared so the terminal table and the TUI can
 /// never render the same prediction two different ways.
 pub fn fmt_speed(p: &Prediction) -> String {
-    if p.verdict == Verdict::WontFit {
-        "-".to_string()
-    } else {
-        format!("{:.1}-{:.1}", p.decode_tok_s.0, p.decode_tok_s.1)
+    match p.decode_tok_s {
+        Some((lo, hi)) if p.verdict != Verdict::WontFit => format!("{lo:.1}-{hi:.1}"),
+        _ => "-".to_string(),
     }
 }
 
@@ -674,14 +679,14 @@ mod sort_tests {
     fn pred(decode: f64, ctx: u32, verdict: Verdict) -> Prediction {
         Prediction {
             resident_fraction: 1.0,
-            decode_tok_s: (decode, decode * 1.5),
+            decode_tok_s: Some((decode, decode * 1.5)),
             prefill_tok_s: None,
             ttft_s: None,
             prefill_confidence: Confidence::Low,
             max_context: ctx,
             kv_bytes_per_token: 1024,
             verdict,
-            raw_seconds_per_token: 0.01,
+            raw_seconds_per_token: Some(0.01),
             assumed_eta: 0.8,
             confidence: Confidence::Low,
         }

@@ -170,14 +170,12 @@ pub fn probe() -> Machine {
         backend,
         ram_bw_gbs: bw,
         ram_bw_peak_gbs: ram.peak_gbs,
-        // Fall back low rather than high: overstating disk speed would make an
-        // unusable model look viable.
-        disk_gbs: disk.as_ref().map_or(0.5, |d| d.rand_128k_qdn_gbs),
+        disk_gbs: disk.as_ref().map(|d| d.rand_128k_qdn_gbs),
         gflops: compute.gflops_nt,
         usable_bytes: budget_idle,
         threads: cpu.recommended_threads,
         vram_bytes: card.map_or(0, |g| g.vram_bytes),
-        vram_bw_gbs: card.map_or(0.0, |g| g.bw_gbs),
+        vram_bw_gbs: card.map_or(Some(0.0), |g| g.bw_gbs),
         // ponytail: no GPU bandwidth benchmark exists yet, so this is always a
         // table lookup and `predict` caps confidence accordingly. Flip it in
         // this one place when zc-bench grows a device-side read probe.

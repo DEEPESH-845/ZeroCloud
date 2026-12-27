@@ -23,8 +23,11 @@ pub enum Backend {
     Discrete,
 }
 
-/// Measured machine characteristics. Every field comes from `zc-bench`;
-/// nothing here is looked up from a spec sheet.
+/// Machine characteristics. Every speed comes from `zc-bench` except
+/// `vram_bw_gbs`, which is looked up; `vram_bw_measured` says which.
+///
+/// A speed that could not be obtained is `None`, and a prediction that needs it
+/// is `None` too.
 #[derive(Debug, Clone)]
 pub struct Hardware {
     pub backend: Backend,
@@ -38,8 +41,9 @@ pub struct Hardware {
     /// All-core peak, for reporting only.
     pub ram_bw_peak_gbs: f64,
     /// Random 128 KiB read at queue depth, uncached. The relevant figure for
-    /// streaming weights, which is neither purely sequential nor QD1.
-    pub disk_gbs: f64,
+    /// streaming weights, which is neither purely sequential nor QD1. `None`
+    /// when the measurement failed.
+    pub disk_gbs: Option<f64>,
     /// Peak FMA throughput, all inference threads.
     pub gflops: f64,
     /// Bytes we may actually allocate.
@@ -52,8 +56,8 @@ pub struct Hardware {
     /// execution model with its own interconnect cost, and pretending two 8 GB
     /// cards are a 16 GB card predicts "fits" for something that does not.
     pub vram_bytes: u64,
-    /// VRAM read bandwidth, GB/s.
-    pub vram_bw_gbs: f64,
+    /// VRAM read bandwidth, GB/s. `None` for a card the table does not list.
+    pub vram_bw_gbs: Option<f64>,
     /// Whether `vram_bw_gbs` was measured on this machine or looked up from a
     /// table of card families.
     ///
@@ -73,6 +77,8 @@ pub enum Verdict {
     Slow,
     /// Cannot run: no context left after the weights.
     WontFit,
+    /// Fits, but a bandwidth its speed depends on is unknown.
+    Unknown,
 }
 
 #[derive(Debug, Clone)]
@@ -82,7 +88,9 @@ pub struct Prediction {
     /// Predicted decode speed as a (low, high) range. We never report a point
     /// estimate: a single number reads as a promise, and a missed promise is
     /// what destroys trust in a prediction tool.
-    pub decode_tok_s: (f64, f64),
+    ///
+    /// `None` when the weights sit somewhere whose bandwidth is unknown.
+    pub decode_tok_s: Option<(f64, f64)>,
     /// Prompt processing speed, tokens/sec.
     ///
     /// `None` when no run has been measured on this backend. There is no
@@ -102,8 +110,9 @@ pub struct Prediction {
     ///
     /// Exposed so `zc verify` can invert the model: given a real measurement,
     /// `implied_eta = actual_tok_s * raw_seconds_per_token`. That single number
-    /// is what the whole calibration dataset accumulates.
-    pub raw_seconds_per_token: f64,
+    /// is what the whole calibration dataset accumulates. `None` exactly when
+    /// `decode_tok_s` is.
+    pub raw_seconds_per_token: Option<f64>,
     /// The efficiency we assumed, so verify can report assumed vs implied.
     pub assumed_eta: f64,
     /// How much evidence stands behind `assumed_eta`. Shown to the user, so a
@@ -243,14 +252,14 @@ pub fn predict_with(
     // model it replaces.
     let tiers = [
         (vram_for_weights as f64, hw.vram_bw_gbs),
-        ((weights_cached - vram_for_weights) as f64, hw.ram_bw_gbs),
+        ((weights_cached - vram_for_weights) as f64, Some(hw.ram_bw_gbs)),
     ];
     let mut hot_left = hot;
     let mut cold_left = cold_total;
-    let mut seconds_per_token = 0.0;
+    let mut seconds_per_token = Some(0.0);
     let mut from_fast = 0.0;
     for (capacity, gbs) in tiers {
-        if capacity <= 0.0 || gbs <= 0.0 {
+        if capacity <= 0.0 {
             continue;
         }
         let pinned = capacity.min(hot_left);
@@ -265,11 +274,18 @@ pub fn predict_with(
             } else {
                 0.0
             };
-        seconds_per_token += served / (gbs * 1e9);
+        seconds_per_token = seconds_per_token
+            .zip(gbs.filter(|g| *g > 0.0))
+            .map(|(s, g)| s + served / (g * 1e9));
         from_fast += served;
     }
     let from_disk = (active - from_fast).max(0.0);
-    seconds_per_token += from_disk / (hw.disk_gbs.max(0.01) * 1e9);
+    // Under a byte is float rounding, not a model that streams.
+    if from_disk > 1.0 {
+        seconds_per_token = seconds_per_token
+            .zip(hw.disk_gbs)
+            .map(|(s, g)| s + from_disk / (g.max(0.01) * 1e9));
+    }
 
     // Reported as a fraction of *active* bytes — what is actually read per
     // token — rather than of the whole file.
@@ -294,11 +310,7 @@ pub fn predict_with(
         coef.spread = coef.spread.max(coef.confidence.min_spread());
     }
     let eta = coef.eta;
-    let decode = if seconds_per_token > 0.0 {
-        eta / seconds_per_token
-    } else {
-        0.0
-    };
+    let decode = seconds_per_token.map(|s| if s > 0.0 { eta / s } else { 0.0 });
 
     // Prefill processes the whole prompt in one weight pass, so it is bound by
     // arithmetic, not bandwidth: 2 flops per parameter per token.
@@ -318,26 +330,27 @@ pub fn predict_with(
     // fit" — it streams, and the honest answer is a slow speed, not a refusal.
     let verdict = if max_context < 512 {
         Verdict::WontFit
-    } else if decode >= 10.0 {
-        Verdict::Good
-    } else if decode >= 3.0 {
-        Verdict::Usable
     } else {
-        Verdict::Slow
+        match decode {
+            None => Verdict::Unknown,
+            Some(d) if d >= 10.0 => Verdict::Good,
+            Some(d) if d >= 3.0 => Verdict::Usable,
+            Some(_) => Verdict::Slow,
+        }
     };
 
     Prediction {
         resident_fraction,
-        decode_tok_s: (
+        decode_tok_s: decode.map(|d| (
             // A spread wider than 100% is possible and legitimate -- it is what
             // a bucket holding two machines that disagree by 8x should report.
             // What it must never do is print a negative rate: nothing generates
             // fewer than zero tokens per second, and `-0.2-0.7` does not even
             // parse as a range. Zero is the honest floor, and it still reads as
             // "we cannot promise this runs usefully at all".
-            (decode * (1.0 - coef.spread)).max(0.0),
-            decode * (1.0 + coef.spread),
-        ),
+            (d * (1.0 - coef.spread)).max(0.0),
+            d * (1.0 + coef.spread),
+        )),
         prefill_tok_s: prefill,
         ttft_s: prefill.map(|p| prompt_tokens as f64 / p.max(1e-6)),
         prefill_confidence: prefill_coef
@@ -546,12 +559,12 @@ mod tests {
             backend: Backend::Metal,
             ram_bw_gbs: 132.0,
             ram_bw_peak_gbs: 132.0,
-            disk_gbs: 5.0,
+            disk_gbs: Some(5.0),
             gflops: 420.0,
             usable_bytes: 12 << 30,
             threads: 4,
             vram_bytes: 0,
-            vram_bw_gbs: 0.0,
+            vram_bw_gbs: Some(0.0),
             vram_bw_measured: false,
         };
 
@@ -585,10 +598,10 @@ mod tests {
         assert_eq!(after.confidence, Confidence::High);
         assert!((after.assumed_eta - 0.85).abs() < 1e-9);
         // Prior was 0.70 * 0.88 = 0.616, so the prediction must rise.
-        let mid = |p: &Prediction| (p.decode_tok_s.0 + p.decode_tok_s.1) / 2.0;
+        let mid = |p: &Prediction| { let (lo, hi) = p.decode_tok_s.unwrap(); (lo + hi) / 2.0 };
         assert!(mid(&after) > mid(&before) * 1.3, "{} vs {}", mid(&after), mid(&before));
         // And the range must be tighter than the uncalibrated one.
-        let width = |p: &Prediction| (p.decode_tok_s.1 - p.decode_tok_s.0) / mid(p);
+        let width = |p: &Prediction| (p.decode_tok_s.unwrap().1 - p.decode_tok_s.unwrap().0) / mid(p);
         assert!(width(&after) < width(&before), "{} vs {}", width(&after), width(&before));
     }
 
@@ -597,12 +610,12 @@ mod tests {
             backend: Backend::Metal,
             ram_bw_gbs: 132.0,
             ram_bw_peak_gbs: 132.0,
-            disk_gbs: 5.0,
+            disk_gbs: Some(5.0),
             gflops: 420.0,
             usable_bytes: 12 << 30,
             threads: 4,
             vram_bytes: 0,
-            vram_bw_gbs: 0.0,
+            vram_bw_gbs: Some(0.0),
             vram_bw_measured: false,
         }
     }
@@ -634,7 +647,7 @@ mod tests {
                 p.resident_fraction
             );
             // Midpoint of the published range is eta / seconds_per_token.
-            let tps = p.assumed_eta / p.raw_seconds_per_token;
+            let tps = p.assumed_eta / p.raw_seconds_per_token.unwrap();
             let back = required_bandwidth_gbs(&spec, &quant, tps, p.assumed_eta);
             assert!(
                 (back - bw).abs() / bw < 1e-6,
@@ -687,7 +700,7 @@ mod tests {
 
         assert_ne!(p.verdict, Verdict::WontFit, "must not refuse a streamable model");
         assert!(p.max_context >= 2048, "context {} too small", p.max_context);
-        assert!(p.decode_tok_s.0 > 0.0, "must predict a real, slow speed");
+        assert!(p.decode_tok_s.unwrap().0 > 0.0, "must predict a real, slow speed");
         // Almost nothing fits, so almost everything streams.
         assert!(p.resident_fraction < 0.4, "resident {}", p.resident_fraction);
     }
@@ -780,12 +793,12 @@ mod tests {
             backend: Backend::Discrete,
             ram_bw_gbs: 50.0,
             ram_bw_peak_gbs: 50.0,
-            disk_gbs: 1.0,
+            disk_gbs: Some(1.0),
             gflops: 420.0,
             usable_bytes: host,
             threads: 8,
             vram_bytes: vram,
-            vram_bw_gbs: 360.0,
+            vram_bw_gbs: Some(360.0),
             vram_bw_measured: false,
         }
     }
@@ -812,10 +825,49 @@ mod tests {
         assert_eq!(p.resident_fraction, 1.0);
         let expected = (4u64 << 30) as f64 / 360e9;
         assert!(
-            (p.raw_seconds_per_token - expected).abs() < 1e-12,
+            (p.raw_seconds_per_token.unwrap() - expected).abs() < 1e-12,
             "{} vs {expected}",
-            p.raw_seconds_per_token
+            p.raw_seconds_per_token.unwrap()
         );
+    }
+
+    /// A card missing from the bandwidth table was given 192 GB/s, and the
+    /// range printed from it looked like any other. Fit and context come from
+    /// bytes, so they are still answered.
+    #[test]
+    fn an_unknown_card_gets_a_fit_and_no_speed() {
+        let spec = llama3_8b();
+        let quant = q("Q4_K_M", 4 << 30, crate::spec::QuantFamily::KQuant);
+        let known = hw_with_gpu(12 << 30, 8 << 30);
+        let unknown = Hardware { vram_bw_gbs: None, ..known.clone() };
+        let a = predict(&spec, &quant, &known, KvPrecision::Q8, 2048, 512);
+        let b = predict(&spec, &quant, &unknown, KvPrecision::Q8, 2048, 512);
+
+        assert_eq!(b.verdict, Verdict::Unknown);
+        assert_eq!((b.decode_tok_s, b.raw_seconds_per_token), (None, None));
+        assert_eq!(b.max_context, a.max_context);
+        assert_eq!(b.resident_fraction, a.resident_fraction);
+    }
+
+    /// A failed disk benchmark was replaced by 0.5 GB/s. Only a model that
+    /// streams needs the disk, so only that one loses its speed.
+    #[test]
+    fn an_unmeasured_disk_only_costs_the_models_that_stream() {
+        let spec = llama3_8b();
+        let hw = Hardware {
+            backend: Backend::Cpu,
+            disk_gbs: None,
+            ..hw_with_gpu(0, 8 << 30)
+        };
+        let run = |bytes| {
+            let quant = q("Q4_K_M", bytes, crate::spec::QuantFamily::KQuant);
+            predict(&spec, &quant, &hw, KvPrecision::Q8, 2048, 512)
+        };
+        assert!(run(4 << 30).decode_tok_s.is_some());
+        let streams = run(16 << 30);
+        assert!(streams.resident_fraction < 1.0);
+        assert_eq!(streams.decode_tok_s, None);
+        assert_eq!(streams.verdict, Verdict::Unknown);
     }
 
     /// VRAM is capacity *and* speed, and the two must be modelled separately.
@@ -839,7 +891,7 @@ mod tests {
         let b = predict(&spec, &quant, &with_gpu, KvPrecision::Q8, 2048, 512);
 
         assert_eq!(a.max_context, b.max_context, "same pool, same context");
-        let speedup = a.raw_seconds_per_token / b.raw_seconds_per_token;
+        let speedup = a.raw_seconds_per_token.unwrap() / b.raw_seconds_per_token.unwrap();
         assert!(speedup > 1.5, "GPU must help: {speedup}");
         assert!(speedup < 360.0 / 50.0, "spill is not free: {speedup}");
     }
@@ -873,7 +925,7 @@ mod tests {
 
         let p = predict_with(&spec, &quant, &hw, KvPrecision::Q8, 2048, 512, &fit);
         assert_eq!(p.confidence, Confidence::Low);
-        let width = (p.decode_tok_s.1 - p.decode_tok_s.0) / (p.decode_tok_s.1 + p.decode_tok_s.0);
+        let width = (p.decode_tok_s.unwrap().1 - p.decode_tok_s.unwrap().0) / (p.decode_tok_s.unwrap().1 + p.decode_tok_s.unwrap().0);
         assert!(width >= 0.25, "range must stay wide: {width}");
 
         // Measure the same bandwidth and the cap lifts — the cap is about
@@ -910,8 +962,8 @@ mod tests {
         let fit = Fit::from_records(&[rec(0.11), rec(0.92), rec(0.11), rec(0.92)]);
         let p = predict_with(&spec, &quant, &hw_16gb(), KvPrecision::Q8, 2048, 512, &fit);
 
-        assert!(p.decode_tok_s.0 >= 0.0, "low bound {} is negative", p.decode_tok_s.0);
-        assert!(p.decode_tok_s.1 > p.decode_tok_s.0, "range must not invert");
+        assert!(p.decode_tok_s.unwrap().0 >= 0.0, "low bound {} is negative", p.decode_tok_s.unwrap().0);
+        assert!(p.decode_tok_s.unwrap().1 > p.decode_tok_s.unwrap().0, "range must not invert");
     }
 
     /// max_context must be monotonic in budget, and zero when the weights do

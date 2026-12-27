@@ -206,12 +206,23 @@ pub fn run(
     let cal = calibrate::compare(
         &chosen.name, &quant.name, &pred, &run, spec.active_params(), m.hw.gflops,
     );
+    // Every bandwidth is a field of the record, so without one there is nothing
+    // to compare and nothing to write.
+    let (Some(cal), Some(vram_bw), Some(disk_bw)) = (cal, m.hw.vram_bw_gbs, m.hw.disk_gbs) else {
+        println!("\n  decode       {:.1} tok/s measured", run.decode_tok_s);
+        println!(
+            "\n  Not recorded: {} on this machine is unknown, so there is no\n  \
+             complete prediction to compare it with.",
+            if m.hw.vram_bw_gbs.is_none() { "the GPU's memory bandwidth" } else { "disk speed" }
+        );
+        return 1;
+    };
 
     println!("\n  {:<12} {:>18}  {:>16}", "", "predicted", "actual");
     println!(
         "  {:<12} {:>18} {:>15.1}   {}",
         "decode",
-        format!("{:.1}-{:.1} tok/s", pred.decode_tok_s.0, pred.decode_tok_s.1),
+        format!("{:.1}-{:.1} tok/s", cal.predicted.0, cal.predicted.1),
         cal.actual,
         if cal.within_range {
             "HIT".to_string()
@@ -254,8 +265,8 @@ pub fn run(
         &format!("{:?}", m.backend),
         rt.name(),
         m.hw.ram_bw_gbs,
-        m.hw.vram_bw_gbs,
-        m.hw.disk_gbs,
+        vram_bw,
+        disk_bw,
         m.hw.gflops,
         m.compute.f32_kernel,
         m.hw.threads,

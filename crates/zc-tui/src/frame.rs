@@ -40,7 +40,7 @@ pub struct View {
     pub backend: String,
     pub mem_total: u64,
     pub ram_bw_gbs: f64,
-    pub disk_gbs: f64,
+    pub disk_gbs: Option<f64>,
     pub gflops: f64,
     pub kv: String,
     pub prompt_tokens: u32,
@@ -146,10 +146,10 @@ pub fn frame(
     ));
     out.push(fit(
         &format!(
-            "  {:.0} GB/s ram {} {:.1} GB/s disk {} {:.0} GFLOPS {} KV {}",
+            "  {:.0} GB/s ram {} {} GB/s disk {} {:.0} GFLOPS {} KV {}",
             v.ram_bw_gbs,
             cs.sep(),
-            v.disk_gbs,
+            disk_speed(v),
             cs.sep(),
             v.gflops,
             cs.sep(),
@@ -346,6 +346,10 @@ fn help_lines(cs: Charset, w: usize) -> Vec<String> {
     o
 }
 
+fn disk_speed(v: &View) -> String {
+    v.disk_gbs.map_or("-".to_string(), |d| format!("{d:.1}"))
+}
+
 /// Where the number came from.
 ///
 /// llmfit prints a score; this prints the derivation, which is the whole
@@ -381,15 +385,15 @@ fn detail_lines(v: &View, idx: &[usize], s: &State, cs: Charset, w: usize) -> Ve
     if spill > 0.005 {
         o.push(fit(
             &format!(
-                "  spill      {spill:>8.2} GiB    streams at {:.1} GB/s",
-                v.disk_gbs
+                "  spill      {spill:>8.2} GiB    streams at {} GB/s",
+                disk_speed(v)
             ),
             w,
         ));
     }
     o.push(fit(
         &format!(
-            "  bandwidth  {:>8.0} GB/s   measured on this machine",
+            "  bandwidth  {:>8.0} GB/s   RAM, measured on this machine",
             v.ram_bw_gbs
         ),
         w,
@@ -446,7 +450,7 @@ mod tests {
             backend: "metal".into(),
             mem_total: 17_179_869_184,
             ram_bw_gbs: 125.0,
-            disk_gbs: 5.0,
+            disk_gbs: Some(5.0),
             gflops: 367.0,
             kv: "F16".into(),
             prompt_tokens: 2048,

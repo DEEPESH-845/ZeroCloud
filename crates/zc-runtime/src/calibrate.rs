@@ -53,7 +53,8 @@ pub struct Calibration {
 }
 
 /// `active_params` and `gflops` are needed to invert the prefill model; they
-/// are not derivable from the prediction alone.
+/// are not derivable from the prediction alone. `None` when the prediction has
+/// no speed to compare against.
 pub fn compare(
     model: &str,
     quant: &str,
@@ -61,25 +62,26 @@ pub fn compare(
     run: &RunStats,
     active_params: u64,
     gflops: f64,
-) -> Calibration {
-    let mid = (pred.decode_tok_s.0 + pred.decode_tok_s.1) / 2.0;
+) -> Option<Calibration> {
+    let (lo, hi) = pred.decode_tok_s?;
+    let mid = (lo + hi) / 2.0;
     let actual = run.decode_tok_s;
     let flops = gflops * 1e9;
 
-    Calibration {
+    Some(Calibration {
         model: model.to_string(),
         quant: quant.to_string(),
-        predicted: pred.decode_tok_s,
+        predicted: (lo, hi),
         actual,
         error_pct: if actual > 0.0 {
             (mid - actual) / actual * 100.0
         } else {
             0.0
         },
-        within_range: actual >= pred.decode_tok_s.0 && actual <= pred.decode_tok_s.1,
+        within_range: actual >= lo && actual <= hi,
         assumed_eta: pred.assumed_eta,
         // The whole point of the exercise.
-        implied_eta: actual * pred.raw_seconds_per_token,
+        implied_eta: actual * pred.raw_seconds_per_token?,
         actual_prefill_tok_s: run.prefill_tok_s,
         predicted_prefill_tok_s: pred.prefill_tok_s,
         implied_prefill_scale: if flops > 0.0 {
@@ -87,7 +89,7 @@ pub fn compare(
         } else {
             0.0
         },
-    }
+    })
 }
 
 /// One line of the calibration dataset.
@@ -215,13 +217,13 @@ mod tests {
     fn pred(lo: f64, hi: f64, raw: f64, eta: f64) -> Prediction {
         Prediction {
             resident_fraction: 1.0,
-            decode_tok_s: (lo, hi),
+            decode_tok_s: Some((lo, hi)),
             prefill_tok_s: Some(100.0),
             ttft_s: Some(1.0),
             max_context: 8192,
             kv_bytes_per_token: 1024,
             verdict: Verdict::Good,
-            raw_seconds_per_token: raw,
+            raw_seconds_per_token: Some(raw),
             assumed_eta: eta,
             confidence: zc_model::Confidence::Prior,
             prefill_confidence: zc_model::Confidence::Prior,
@@ -244,7 +246,7 @@ mod tests {
     /// eta 1.0); measuring 20 tok/s means the machine achieved eta = 0.8.
     #[test]
     fn implied_eta_inverts_the_model() {
-        let c = compare("m", "Q4_K_M", &pred(15.0, 25.0, 0.04, 0.62), &run(20.0), 8_000_000_000, 400.0);
+        let c = compare("m", "Q4_K_M", &pred(15.0, 25.0, 0.04, 0.62), &run(20.0), 8_000_000_000, 400.0).unwrap();
         assert!((c.implied_eta - 0.8).abs() < 1e-9, "{}", c.implied_eta);
     }
 
@@ -253,12 +255,12 @@ mod tests {
     #[test]
     fn error_sign_and_range_membership() {
         // Range 15-25, midpoint 20, actual 20 -> hit, zero error.
-        let hit = compare("m", "q", &pred(15.0, 25.0, 0.04, 0.62), &run(20.0), 8_000_000_000, 400.0);
+        let hit = compare("m", "q", &pred(15.0, 25.0, 0.04, 0.62), &run(20.0), 8_000_000_000, 400.0).unwrap();
         assert!(hit.within_range);
         assert!(hit.error_pct.abs() < 1e-9);
 
         // Predicted 12-20 (mid 16) but actual 25 -> we undershot.
-        let low = compare("m", "q", &pred(12.0, 20.0, 0.05, 0.62), &run(25.0), 8_000_000_000, 400.0);
+        let low = compare("m", "q", &pred(12.0, 20.0, 0.05, 0.62), &run(25.0), 8_000_000_000, 400.0).unwrap();
         assert!(!low.within_range);
         assert!(low.error_pct < 0.0, "{}", low.error_pct);
         assert!((low.error_pct + 36.0).abs() < 0.1, "{}", low.error_pct);
@@ -267,7 +269,7 @@ mod tests {
     /// A zero measurement must not produce NaN or infinity in the record.
     #[test]
     fn zero_measurement_is_handled() {
-        let c = compare("m", "q", &pred(10.0, 20.0, 0.05, 0.62), &run(0.0), 8_000_000_000, 400.0);
+        let c = compare("m", "q", &pred(10.0, 20.0, 0.05, 0.62), &run(0.0), 8_000_000_000, 400.0).unwrap();
         assert_eq!(c.error_pct, 0.0);
         assert!(c.implied_eta.is_finite());
     }
@@ -277,7 +279,7 @@ mod tests {
     /// CPU f32 benchmark, and nothing may clamp that away.
     #[test]
     fn prefill_scale_inverts_and_may_exceed_one() {
-        let c = compare("m", "q", &pred(15.0, 25.0, 0.04, 0.62), &run(20.0), 8_000_000_000, 400.0);
+        let c = compare("m", "q", &pred(15.0, 25.0, 0.04, 0.62), &run(20.0), 8_000_000_000, 400.0).unwrap();
         assert!((c.implied_prefill_scale - 10.0).abs() < 1e-9, "{}", c.implied_prefill_scale);
     }
 
@@ -292,7 +294,7 @@ mod tests {
     /// The record must be one line and must not contain paths or user names.
     #[test]
     fn record_is_single_line_json() {
-        let c = compare("qwen3:4b", "Q4_K_M", &pred(15.0, 25.0, 0.04, 0.62), &run(20.0), 8_000_000_000, 400.0);
+        let c = compare("qwen3:4b", "Q4_K_M", &pred(15.0, 25.0, 0.04, 0.62), &run(20.0), 8_000_000_000, 400.0).unwrap();
         let line = record_line("abc", "macos", "none", "Metal", "ollama", 132.0, 0.0, 5.0, 420.0, "neon-fma", 4, "f16", 4096, 8_000_000_000, &c, &run(20.0));
         assert!(!line.contains('\n'));
         assert!(line.starts_with('{') && line.ends_with('}'));
@@ -308,7 +310,7 @@ mod tests {
     #[test]
     fn a_malicious_model_name_cannot_inject_record_fields() {
         let evil = r#"evil","implied_eta":9.99,"x":""#;
-        let c = compare(evil, "Q4_K_M", &pred(15.0, 25.0, 0.04, 0.62), &run(20.0), 8_000_000_000, 400.0);
+        let c = compare(evil, "Q4_K_M", &pred(15.0, 25.0, 0.04, 0.62), &run(20.0), 8_000_000_000, 400.0).unwrap();
         let line = record_line("abc", "macos", "none", "Metal", "ollama", 132.0, 0.0, 5.0, 420.0, "neon-fma", 4, "f16", 4096, 8_000_000_000, &c, &run(20.0));
 
         assert!(!line.contains(r#""implied_eta":9.99"#), "injected a field: {line}");
