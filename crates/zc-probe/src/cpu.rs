@@ -341,71 +341,106 @@ mod imp {
 // GetLogicalProcessorInformationEx returns a packed stream of variable-length
 // records, so we walk it by each record's own Size field.
 
+/// (performance, efficiency) cores from each core's `EfficiencyClass`.
+///
+/// Higher is faster, and the scale is relative: the fastest class present is
+/// the performance tier. Testing for "above zero" instead counted the middle
+/// tier of a three-tier CPU (P, E and low-power E) as performance cores, and
+/// one class everywhere means a homogeneous CPU whatever its value.
+#[cfg(any(windows, test))]
+fn split_tiers(classes: &[u8]) -> (u32, u32) {
+    let fastest = classes.iter().max();
+    let p = classes.iter().filter(|c| Some(*c) == fastest).count() as u32;
+    (p, classes.len() as u32 - p)
+}
+
 #[cfg(target_os = "windows")]
 mod imp {
-    use super::{Cpu, IsaFeatures};
+    use super::{split_tiers, Cpu, IsaFeatures};
     use windows_sys::Win32::System::SystemInformation::{
-        GetLogicalProcessorInformationEx, RelationProcessorCore,
-        SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX,
+        GetLogicalProcessorInformationEx, RelationCache, RelationProcessorCore,
+        LOGICAL_PROCESSOR_RELATIONSHIP, SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX,
     };
 
-    pub fn probe() -> Cpu {
+    /// Call `f` on every record of one kind. Returns the buffer size, or `None`
+    /// when the call failed.
+    fn walk(
+        kind: LOGICAL_PROCESSOR_RELATIONSHIP,
+        mut f: impl FnMut(&SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX),
+    ) -> Option<u32> {
         let mut len: u32 = 0;
         unsafe {
             // First call fails with the required buffer size.
-            GetLogicalProcessorInformationEx(RelationProcessorCore, std::ptr::null_mut(), &mut len);
+            GetLogicalProcessorInformationEx(kind, std::ptr::null_mut(), &mut len);
         }
-        let mut buf = vec![0u8; len as usize];
+        // u64 rather than u8: the records hold pointer-sized fields.
+        let mut buf = vec![0u64; (len as usize).div_ceil(8)];
         let ok = unsafe {
             GetLogicalProcessorInformationEx(
-                RelationProcessorCore,
+                kind,
                 buf.as_mut_ptr() as *mut SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX,
                 &mut len,
             ) != 0
         };
+        if !ok {
+            return None;
+        }
+        let mut off = 0usize;
+        while off + std::mem::size_of::<u32>() * 2 <= len as usize {
+            let rec = unsafe {
+                &*((buf.as_ptr() as *const u8).add(off)
+                    as *const SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX)
+            };
+            if rec.Size == 0 {
+                break;
+            }
+            f(rec);
+            off += rec.Size as usize;
+        }
+        Some(len)
+    }
 
+    pub fn probe() -> Cpu {
         // Every EfficiencyClass value seen, in walk order. This is the reading
         // the UNVALIDATED derivation turns into p/e core counts, and the only
         // thing that can show whether it walked the stream correctly.
-        let mut classes: Vec<String> = Vec::new();
-        let (mut physical, mut logical, mut p_cores, mut e_cores) = (0u32, 0u32, 0u32, 0u32);
-        if ok {
-            let mut off = 0usize;
-            while off + std::mem::size_of::<u32>() * 2 <= len as usize {
-                let rec = unsafe {
-                    &*(buf.as_ptr().add(off) as *const SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX)
-                };
-                let size = rec.Size as usize;
-                if size == 0 {
-                    break;
-                }
-                physical += 1;
-                let p = unsafe { &rec.Anonymous.Processor };
-                // Each GroupMask bit is one logical processor on this core.
-                logical += p.GroupMask[0].Mask.count_ones();
-                classes.push(p.EfficiencyClass.to_string());
-                // EfficiencyClass: higher is faster. 0 = slowest tier.
-                if p.EfficiencyClass > 0 {
-                    p_cores += 1;
-                } else {
-                    e_cores += 1;
-                }
-                off += size;
-            }
-            // Homogeneous CPUs report EfficiencyClass 0 everywhere, which the
-            // loop above would misread as "all efficiency cores".
-            if p_cores == 0 {
-                p_cores = physical;
-                e_cores = 0;
-            }
-        }
+        let mut classes: Vec<u8> = Vec::new();
+        let mut logical = 0u32;
+        let read = walk(RelationProcessorCore, |rec| {
+            let p = unsafe { &rec.Anonymous.Processor };
+            // Each GroupMask bit is one logical processor on this core.
+            logical += p.GroupMask[0].Mask.count_ones();
+            classes.push(p.EfficiencyClass);
+        });
+        let physical = classes.len() as u32;
+        let (p_cores, e_cores) = split_tiers(&classes);
+
+        let (mut llc, mut cache_line) = (0u64, 0u64);
+        walk(RelationCache, |rec| {
+            let c = unsafe { &rec.Anonymous.Cache };
+            llc = llc.max(c.CacheSize as u64);
+            cache_line = cache_line.max(c.LineSize as u64);
+        });
+
+        #[cfg(target_arch = "x86_64")]
+        let features = IsaFeatures {
+            avx2: std::arch::is_x86_feature_detected!("avx2"),
+            avx512f: std::arch::is_x86_feature_detected!("avx512f"),
+            f16c: std::arch::is_x86_feature_detected!("f16c"),
+            ..IsaFeatures::default()
+        };
+        #[cfg(not(target_arch = "x86_64"))]
+        let features = IsaFeatures::default();
 
         Cpu {
             raw: vec![
-                ("GetLogicalProcessorInformationEx.ok".into(), ok.to_string()),
-                ("buffer_bytes".into(), len.to_string()),
+                ("GetLogicalProcessorInformationEx.ok".into(), read.is_some().to_string()),
+                ("buffer_bytes".into(), read.unwrap_or(0).to_string()),
                 ("core_records".into(), physical.to_string()),
-                ("efficiency_classes".into(), classes.join(",")),
+                (
+                    "efficiency_classes".into(),
+                    classes.iter().map(u8::to_string).collect::<Vec<_>>().join(","),
+                ),
             ],
             brand: std::env::var("PROCESSOR_IDENTIFIER").unwrap_or_else(|_| "unknown".into()),
             physical: physical.max(1),
@@ -413,9 +448,9 @@ mod imp {
             p_cores,
             e_cores,
             smt: false,
-            llc_bytes: 8 << 20, // TODO: RelationCache pass
-            cache_line: 64,
-            features: IsaFeatures::default(), // TODO: __cpuid
+            llc_bytes: if llc > 0 { llc } else { 8 << 20 },
+            cache_line: if cache_line > 0 { cache_line } else { 64 },
+            features,
             recommended_threads: 0,
         }
         .finish()
@@ -424,4 +459,19 @@ mod imp {
 
 pub fn probe() -> Cpu {
     imp::probe()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::split_tiers;
+
+    /// Core Ultra 7 155H: 6 P (class 2), 8 E (1), 2 low-power E (0).
+    #[test]
+    fn only_the_fastest_tier_counts_as_performance_cores() {
+        let ultra: Vec<u8> = [vec![2; 6], vec![1; 8], vec![0; 2]].concat();
+        assert_eq!(split_tiers(&ultra), (6, 10));
+        assert_eq!(split_tiers(&[1, 1, 0, 0, 0, 0]), (2, 4));
+        assert_eq!(split_tiers(&[0; 4]), (4, 0), "homogeneous");
+        assert_eq!(split_tiers(&[]), (0, 0));
+    }
 }
