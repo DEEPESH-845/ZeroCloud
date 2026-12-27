@@ -13,9 +13,28 @@ Entries name the *symptom*, because that is what a user recognises.
 - The crates are published as `zerocloud-*` (`zc-tui` was taken on
   crates.io). The binary is still `zc`, and `rust-version` is now declared as
   1.88, the version the code has actually needed.
+- **`--json` can now hold `null` where it held a number, and a new verdict
+  `unknown`.** `decode_tok_s.low`/`high`, `raw_seconds_per_token`,
+  `vram_bw_gbs`, `disk_gbs` and `gpus[].bw_gbs` are null when the value is not
+  known. See the first three fixes below.
 
 ### Fixed
 
+- **Laptop GPUs were predicted at desktop speed.** A GeForce RTX 4070 Laptop was
+  given the desktop card's 504 GB/s; its memory delivers 256. Laptop parts now
+  have figures of their own, several desktop cards that shared a neighbour's
+  figure are corrected, and an Arc `A770M` is no longer taken for an integrated
+  GPU.
+- **A GPU that `zc` did not recognise got a made-up speed.** It was assumed to
+  have 192 GB/s of bandwidth. It now reports whether a model fits and how much
+  context is left, and prints `-` for the speed.
+- **A failed disk benchmark still produced streaming speeds.** They assumed
+  0.5 GB/s. Models that stream from the disk now print `-`; the rest are
+  unaffected.
+- **Windows reported no AVX support and an 8 MiB cache on every machine**, and
+  counted the middle tier of a three-tier CPU as performance cores. On those
+  CPUs the hardware fingerprint changes with the core counts. Not yet run on
+  real Windows hardware.
 - **Compute speed read about 100 times too low on Intel and AMD machines.** The
   f32 benchmark asked for a fused multiply-add, which the x86-64 baseline a
   released binary targets does not have, so it timed a software emulation

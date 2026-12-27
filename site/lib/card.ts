@@ -7,7 +7,7 @@
 // script execution -- which is why a malformed one says so instead of
 // rendering whatever parsed.
 
-export type Verdict = "good" | "usable" | "slow" | "wont_fit";
+export type Verdict = "good" | "usable" | "slow" | "wont_fit" | "unknown";
 
 export type CardRow = {
   id: string;
@@ -40,7 +40,7 @@ export type Decoded =
   | { ok: false; reason: "empty" | "version" | "malformed" };
 
 const MAX_ROWS = 8;
-const VERDICTS: readonly string[] = ["good", "usable", "slow", "wont_fit"];
+const VERDICTS: readonly string[] = ["good", "usable", "slow", "wont_fit", "unknown"];
 
 const str = (v: unknown, max = 80): string | null =>
   typeof v === "string" && v.length > 0 && v.length <= max ? v : null;

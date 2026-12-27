@@ -117,12 +117,10 @@ pub fn render_with(r: &Report, color: bool) -> String {
                 "integrated (shares system memory)".to_string()
             } else if !g.usable_for_compute() {
                 format!("{} VRAM   not used by a supported runtime here", human(g.vram_bytes))
+            } else if let Some(bw) = g.bw_gbs {
+                format!("{} VRAM   ~{bw:.0} GB/s (looked up, not measured)", human(g.vram_bytes))
             } else {
-                format!(
-                    "{} VRAM   ~{:.0} GB/s (looked up, not measured)",
-                    human(g.vram_bytes),
-                    g.bw_gbs
-                )
+                format!("{} VRAM   bandwidth unknown (card not in the table)", human(g.vram_bytes))
             },
         );
     }
@@ -160,12 +158,11 @@ pub fn render_with(r: &Report, color: bool) -> String {
                 if d.uncached { "" } else { "   [CACHED - inflated]" }
             ),
         ),
-        // A missing disk measurement is load-bearing: streaming speed is
-        // predicted from it, so silently substituting a default would produce
-        // confident nonsense for every over-budget model.
+        // Streaming speed is predicted from this, so without it a model that
+        // spills has no speed. Substituting a default would be nonsense.
         None => push(
             p,
-            "  disk         MEASUREMENT FAILED - streaming predictions unreliable",
+            "  disk         MEASUREMENT FAILED - no speed for models that stream from it",
         ),
     }
     push(
@@ -182,7 +179,8 @@ pub fn render_with(r: &Report, color: bool) -> String {
     // host RAM figure next to a GPU-speed prediction would read as a
     // contradiction.
     let bw = if r.backend == Backend::Discrete {
-        format!("{:.0} GB/s VRAM + {:.0} GB/s RAM", r.vram_bw_gbs, r.ram_bw_gbs)
+        let vram = r.vram_bw_gbs.map_or("unknown".to_string(), |b| format!("{b:.0} GB/s"));
+        format!("{vram} VRAM + {:.0} GB/s RAM", r.ram_bw_gbs)
     } else {
         format!("{:.0} GB/s", r.ram_bw_gbs)
     };
@@ -198,7 +196,11 @@ pub fn render_with(r: &Report, color: bool) -> String {
     if r.backend == Backend::Discrete {
         push(
             p,
-            "  VRAM bandwidth is a table lookup, not a measurement - confidence is capped at 'low'",
+            if r.vram_bw_gbs.is_some() {
+                "  VRAM bandwidth is a table lookup, not a measurement - confidence is capped at 'low'"
+            } else {
+                "  This GPU's bandwidth is not in the table, so its speeds are unknown"
+            },
         );
     }
     // Unified memory normally means Metal. When it does not, say so unprompted:
@@ -272,12 +274,17 @@ pub fn render_with(r: &Report, color: bool) -> String {
             Verdict::Usable => ("ok", GREEN),
             Verdict::Slow => ("SLOW", YELLOW),
             Verdict::WontFit => ("XX", RED),
+            Verdict::Unknown => ("?", YELLOW),
         };
         let mark = paint(&format!("{mark:<4}"), hue, color);
         push(
             p,
             &cols.row(&mark, &c.0, &c.1, &c.2, &c.3, &c.4, &c.5, &c.6),
         );
+    }
+
+    if r.models.iter().any(|m| m.prediction.verdict == Verdict::Unknown) {
+        push(p, "\n  '?': it fits, but its speed depends on a bandwidth that is unknown here.");
     }
 
     if a.prefill_unmeasured {

@@ -13,6 +13,7 @@ const VERDICT: Record<Verdict, { mark: string; label: string }> = {
   usable: { mark: "ok", label: "usable" },
   slow: { mark: "SLOW", label: "slow" },
   wont_fit: { mark: "XX", label: "won't fit" },
+  unknown: { mark: "?", label: "speed unknown" },
 };
 
 const BACKEND: Record<string, string> = { cpu: "CPU", metal: "Metal", discrete: "GPU" };

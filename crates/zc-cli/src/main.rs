@@ -99,7 +99,9 @@ zc check
                    .models[]                    id, quant, verdict, decode_tok_s
                                                 {low,high}, max_context, ttft_s,
                                                 confidence, resident_fraction
-                   verdict is one of good|usable|slow|wont_fit.
+                   verdict is one of good|usable|slow|wont_fit|unknown.
+                   unknown: it fits, but its speed needs a bandwidth this
+                   machine did not yield, so decode_tok_s holds nulls.
                    `--card` prints one URL instead: a page on the project site
                    that draws the top rows (at most 8) as a card to share. The
                    result rides in the part after `#`, which a browser never

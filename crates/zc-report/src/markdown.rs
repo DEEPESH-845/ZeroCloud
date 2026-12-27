@@ -138,7 +138,9 @@ pub fn render(r: &Report, fit_summary: &str) -> String {
                     } else if !g.usable_for_compute() {
                         "- (not used by a supported runtime)".to_string()
                     } else {
-                        format!("{:.0} GB/s (looked up)", g.bw_gbs)
+                        g.bw_gbs.map_or("- (card not in the table)".to_string(), |b| {
+                            format!("{b:.0} GB/s (looked up)")
+                        })
                     }
                 ),
             );

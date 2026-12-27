@@ -266,20 +266,21 @@ fn calibration_inverts_a_measured_run_and_records_the_runtime() {
 
     let pred = zc_model::Prediction {
         resident_fraction: 1.0,
-        decode_tok_s: (45.0, 75.0),
+        decode_tok_s: Some((45.0, 75.0)),
         prefill_tok_s: Some(20.0),
         ttft_s: Some(100.0),
         max_context: 32768,
         kv_bytes_per_token: 147_456,
         verdict: zc_model::Verdict::Good,
-        raw_seconds_per_token: 0.0125,
+        raw_seconds_per_token: Some(0.0125),
         assumed_eta: 0.616,
         confidence: zc_model::Confidence::Prior,
         prefill_confidence: zc_model::Confidence::Prior,
     };
 
     let cal =
-        zc_runtime::calibrate::compare("qwen3:4b", "Q4_K_M", &pred, &run, 4_022_468_096, 420.0);
+        zc_runtime::calibrate::compare("qwen3:4b", "Q4_K_M", &pred, &run, 4_022_468_096, 420.0)
+            .unwrap();
     assert!(cal.within_range, "56.1 should fall inside 45-75");
     assert!((cal.implied_eta - 0.7018).abs() < 1e-3, "{}", cal.implied_eta);
 

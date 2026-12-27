@@ -83,7 +83,7 @@ pub struct PlanRow {
     pub needs_gbs: f64,
     /// Judged against the requested context, which is the question asked.
     pub fits: bool,
-    pub decode_tok_s: (f64, f64),
+    pub decode_tok_s: Option<(f64, f64)>,
 }
 
 pub struct Plan {
@@ -195,10 +195,10 @@ pub fn text(m: &Machine, plan: &Plan) -> String {
         "quant", "weights", "KV", "total", "needs", "on this machine"
     ));
     for r in &plan.rows {
-        let verdict = if r.fits {
-            format!("fits, {:.0}-{:.0} t/s", r.decode_tok_s.0, r.decode_tok_s.1)
-        } else {
-            format!("over by {:.2} GiB", gib(r.total - m.budget_idle))
+        let verdict = match r.decode_tok_s {
+            _ if !r.fits => format!("over by {:.2} GiB", gib(r.total - m.budget_idle)),
+            Some((lo, hi)) => format!("fits, {lo:.0}-{hi:.0} t/s"),
+            None => "fits, speed unknown".into(),
         };
         o.push_str(&format!(
             "  {:<8} {:>8.2} {:>7.2} {:>8.2}  {:>7.0} GB/s   {}\n",
@@ -215,14 +215,14 @@ pub fn text(m: &Machine, plan: &Plan) -> String {
         "  'needs' is the bandwidth for {:.0} tok/s at eta {:.3}, {} confidence.\n",
         plan.target_tps, plan.eta, plan.confidence
     ));
-    o.push_str("  Bandwidth is checkable against a spec sheet. A GPU model name\n");
-    o.push_str("  would be a lookup, and this tool puts no lookup under a number.\n");
+    o.push_str("  It is a figure to check a spec sheet against, not a GPU to buy.\n");
     zc_report::text::block(&o)
 }
 
 /// The same plan for a script or an agent. Bytes, not GiB; `decode_tok_s` is
 /// `null` for a quantisation that does not fit, because a speed for a model
-/// that cannot load is not a claim anyone can check.
+/// that cannot load is not a claim anyone can check, and for one whose speed
+/// depends on a bandwidth we do not have.
 pub fn json(m: &Machine, plan: &Plan) -> String {
     use zc_model::json::escape;
     let rows: Vec<String> = plan
@@ -238,10 +238,11 @@ pub fn json(m: &Machine, plan: &Plan) -> String {
                 r.total,
                 num(r.needs_gbs),
                 r.fits,
-                if r.fits {
-                    format!("{{\"low\":{},\"high\":{}}}", num(r.decode_tok_s.0), num(r.decode_tok_s.1))
-                } else {
-                    "null".into()
+                match r.decode_tok_s {
+                    Some((lo, hi)) if r.fits => {
+                        format!("{{\"low\":{},\"high\":{}}}", num(lo), num(hi))
+                    }
+                    _ => "null".into(),
                 },
             )
         })

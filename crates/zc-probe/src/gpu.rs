@@ -14,8 +14,8 @@
 //! **Bandwidth here is looked up, not measured.** ZeroCloud measures RAM, disk
 //! and FMA throughput on the real machine; there is no dependency-free way to
 //! measure GPU bandwidth without a driver toolchain. So [`bandwidth_gbs`] is a
-//! table, it is small and family-level rather than an exhaustive card list, and
-//! callers must carry the fact that it was looked up all the way into the
+//! table of published figures, a card missing from it has no bandwidth at all
+//! rather than an assumed one, and callers must carry the fact that it was looked up all the way into the
 //! published confidence — see `Hardware::vram_bw_measured`. A lookup table
 //! feeding predictions without being labelled as one is exactly what this
 //! project exists not to do.
@@ -57,8 +57,9 @@ pub struct Gpu {
     /// Which detector produced this entry. Kept for `zc doctor` and bug
     /// reports, where "what did you read, and from where" is the whole value.
     pub source: &'static str,
-    /// Peak memory bandwidth, GB/s. **Looked up** from [`bandwidth_gbs`].
-    pub bw_gbs: f64,
+    /// Peak memory bandwidth, GB/s. **Looked up** from [`bandwidth_gbs`], and
+    /// `None` for a card that is not in it.
+    pub bw_gbs: Option<f64>,
     /// Shader core count, when the platform reports one. `None` means unknown,
     /// never zero.
     ///
@@ -130,66 +131,133 @@ pub fn probe() -> Vec<Gpu> {
 
 // ------------------------------------------------------------ bandwidth ----
 
-/// Bandwidth assumed for a discrete GPU we do not recognise, GB/s.
+/// Peak memory bandwidth by card, GB/s: `(name, desktop, laptop)`.
 ///
-/// Deliberately the *floor* of the table rather than its middle: 192 GB/s is
-/// the slowest modern discrete part (GTX 1650/1660 class). Understating speed
-/// makes a model look slower than it is, which is the direction this codebase
-/// always errs in — the failure that destroys trust is the optimistic one.
-pub const UNMATCHED_GBS: f64 = 192.0;
+/// Published figures, from the per-series tables on Wikipedia (GeForce 16, 20,
+/// 30, 40 and 50, Radeon RX 6000, 7000 and 9000, Intel Arc). Laptop parts share
+/// a desktop part's name and not its memory bus -- a 4070 is 504 GB/s, a 4070
+/// Laptop is 256 -- so they have their own column. Where one name covers
+/// several memory configurations the lower figure is used: too slow is
+/// recoverable, too fast is a broken promise.
+///
+/// First match wins, so a longer name goes above the shorter one it contains.
+/// `None` means the figure is unknown, and so is every card not listed.
+#[rustfmt::skip]
+const TABLE: &[(&str, Option<f64>, Option<f64>)] = &[
+    ("5090 d v2", None, None),
+    ("5090", Some(1792.0), Some(896.0)),
+    ("5080", Some(960.0), Some(896.0)),
+    ("5070 ti", Some(896.0), Some(672.0)),
+    ("5070", Some(672.0), Some(384.0)),
+    ("5060", Some(448.0), Some(384.0)),
+    ("5050", Some(320.0), Some(384.0)),
+    ("4090", Some(1008.0), Some(576.0)),
+    ("4080", Some(717.0), Some(432.0)),
+    ("4070 ti super", Some(672.0), None),
+    ("4070", Some(504.0), Some(256.0)),
+    ("4060 ti", Some(288.0), None),
+    ("4060", Some(272.0), Some(256.0)),
+    ("4050", None, Some(192.0)),
+    ("3090", Some(936.0), None),
+    ("3080", Some(760.0), Some(384.0)),
+    ("3070", Some(448.0), Some(384.0)),
+    ("3060 ti", Some(448.0), None),
+    ("3060", Some(360.0), Some(288.0)),
+    // The 6 GB laptop 3050 has a narrower bus than the 4 GB one, same name.
+    ("3050 ti", None, Some(192.0)),
+    ("3050", Some(168.0), None),
+    ("2080 ti", Some(616.0), None),
+    ("2080", Some(448.0), Some(352.0)),
+    ("2070", Some(448.0), Some(352.0)),
+    ("2060", Some(336.0), Some(264.0)),
+    ("1660 ti", Some(288.0), Some(288.0)),
+    ("1660", Some(192.0), None),
+    ("1650", Some(128.0), Some(128.0)),
+    // NVIDIA datacenter. The PCIe H100 is slower than the SXM one.
+    ("h100 pcie", None, None),
+    ("h100", Some(3350.0), None),
+    ("a100", Some(1555.0), None),
+    ("l40", Some(864.0), None),
+    ("l40s", Some(864.0), None),
+    ("a6000", Some(768.0), None),
+    // AMD. Laptop parts have names of their own.
+    ("9070 gre", Some(432.0), None),
+    ("9070", Some(640.0), None),
+    ("9060 xt", Some(320.0), None),
+    ("9060", Some(288.0), None),
+    ("7900 xtx", Some(960.0), None),
+    ("7900 xt", Some(800.0), None),
+    ("7900 gre", Some(576.0), None),
+    ("7900m", None, Some(576.0)),
+    ("7800 xt", Some(624.0), None),
+    ("7800m", None, Some(432.0)),
+    ("7700", Some(432.0), None),
+    ("7700s", None, Some(288.0)),
+    ("7600", Some(288.0), None),
+    ("w7600", Some(288.0), None),
+    ("7600m xt", None, Some(288.0)),
+    ("7600m", None, Some(256.0)),
+    ("7600s", None, Some(256.0)),
+    ("6950 xt", Some(576.0), None),
+    ("6900 xt", Some(512.0), None),
+    ("6850m xt", None, Some(432.0)),
+    ("6800", Some(512.0), None),
+    ("6800m", None, Some(384.0)),
+    ("6800s", None, Some(256.0)),
+    ("6750 xt", Some(432.0), None),
+    ("6700 xt", Some(384.0), None),
+    ("6700", Some(320.0), None),
+    ("6700m", None, Some(320.0)),
+    ("6700s", None, Some(224.0)),
+    ("6650 xt", Some(280.0), None),
+    ("6650m", None, Some(256.0)),
+    ("6600 xt", Some(256.0), None),
+    ("6600", Some(224.0), None),
+    ("6600m", None, Some(224.0)),
+    ("6600s", None, Some(224.0)),
+    ("6550m", None, Some(144.0)),
+    ("6500 xt", Some(144.0), None),
+    ("6500m", None, Some(128.0)),
+    ("6400", Some(128.0), None),
+    // Intel Arc.
+    ("a770", Some(512.0), None),
+    ("a770m", None, Some(512.0)),
+    ("a750", Some(512.0), None),
+    ("a730m", None, Some(336.0)),
+    ("a580", Some(512.0), None),
+    ("a530m", None, Some(224.0)),
+    ("b580", Some(456.0), None),
+    ("b570", Some(380.0), None),
+];
 
-/// Peak memory bandwidth by card family, GB/s.
+/// Published peak memory bandwidth of a card, GB/s, or `None` if unknown.
 ///
-/// Family-level on purpose. llmfit carries ~80 exact card names; that table is
-/// mostly maintenance, and the machines this product targets are precisely the
-/// ones missing from it. A family figure that is 10% off feeds a coefficient
-/// that calibration corrects; a missing entry falls to [`UNMATCHED_GBS`].
-pub fn bandwidth_gbs(name: &str) -> f64 {
-    const TABLE: &[(&str, f64)] = &[
-        // NVIDIA consumer, newest first so "5090" cannot be shadowed.
-        ("5090", 1792.0),
-        ("5080", 960.0),
-        ("5070", 672.0),
-        ("5060", 448.0),
-        ("4090", 1008.0),
-        ("4080", 717.0),
-        ("4070", 504.0),
-        ("4060", 272.0),
-        ("3090", 936.0),
-        ("3080", 760.0),
-        ("3070", 448.0),
-        ("3060", 360.0),
-        ("2080", 448.0),
-        ("2070", 448.0),
-        ("2060", 336.0),
-        ("1660", 192.0),
-        ("1650", 192.0),
-        // NVIDIA datacenter.
-        ("h100", 3350.0),
-        ("a100", 1555.0),
-        ("l40", 864.0),
-        ("a6000", 768.0),
-        // AMD RDNA2/3.
-        ("7900", 960.0),
-        ("7800", 624.0),
-        ("7700", 432.0),
-        ("7600", 288.0),
-        ("6900", 512.0),
-        ("6800", 512.0),
-        ("6700", 384.0),
-        ("6600", 224.0),
-        // Intel Arc.
-        ("a770", 560.0),
-        ("a750", 512.0),
-        ("b580", 456.0),
-    ];
+/// `lspci` names a chip by every card built on it ("Radeon RX 6700/6700 XT/
+/// 6800M"), which says one of these is installed and not which. The slowest is
+/// used, and if any of them is not in the table the answer is unknown.
+pub fn bandwidth_gbs(name: &str) -> Option<f64> {
     let n = name.to_lowercase();
-    for (key, gbs) in TABLE {
-        if n.contains(key) {
-            return *gbs;
+    let laptop = tokens(&n).any(|t| matches!(t, "laptop" | "mobile" | "notebook")) || n.contains("max-q");
+    let mut slowest: Option<f64> = None;
+    for part in n.split('/') {
+        let words = format!(" {} ", tokens(part).collect::<Vec<_>>().join(" "));
+        let row = TABLE.iter().find(|(key, ..)| words.contains(&format!(" {key} ")));
+        match row {
+            // A name of its own ("6800M") already says laptop.
+            Some((_, None, mobile)) => slowest = Some(least(slowest, (*mobile)?)),
+            Some((_, desktop, mobile)) => {
+                slowest = Some(least(slowest, if laptop { (*mobile)? } else { (*desktop)? }))
+            }
+            // "[AMD" or " Mobile]" names no card; "RX 5500 XT" names an unknown one.
+            None if part.bytes().any(|b| b.is_ascii_digit()) => return None,
+            None => {}
         }
     }
-    UNMATCHED_GBS
+    slowest
+}
+
+fn least(so_far: Option<f64>, gbs: f64) -> f64 {
+    so_far.map_or(gbs, |s| s.min(gbs))
 }
 
 // ------------------------------------------------------- classification ----
@@ -225,9 +293,9 @@ fn has_mobile_igpu_token(lower: &str) -> bool {
 
 /// Intel names its Meteor Lake *integrated* graphics "Intel Arc Graphics", so
 /// "arc" alone does not mean discrete. The discrete parts carry a model token:
-/// `A770`, `B580`.
+/// `A770`, `B580`, or `A770M` in a laptop.
 fn has_arc_model_token(lower: &str) -> bool {
-    tokens(lower).any(|t| {
+    tokens(lower).map(|t| t.strip_suffix('m').unwrap_or(t)).any(|t| {
         t.len() == 4
             && matches!(t.as_bytes()[0], b'a' | b'b')
             && t[1..].bytes().all(|b| b.is_ascii_digit())
@@ -736,6 +804,7 @@ Graphics/Displays:
         assert!(is_integrated("Intel(R) Arc(TM) Graphics", 0));
         assert!(is_integrated("Intel(R) UHD Graphics 620", 0));
         assert!(!is_integrated("Intel(R) Arc(TM) A770 Graphics", gib8));
+        assert!(!is_integrated("Intel(R) Arc(TM) A770M Graphics", gib8));
         // NVIDIA unified-memory parts.
         assert!(is_integrated("NVIDIA Tegra Orin (nvgpu)", 0));
         assert!(!is_integrated("NVIDIA RTX A6000", 48 << 30));
@@ -761,7 +830,7 @@ Graphics/Displays:
         // VRAM stays per-card: two 12 GB cards are not one 24 GB card.
         assert_eq!(gpus[0].vram_bytes, 12288 * 1024 * 1024);
         assert_eq!(gpus[0].vendor, Vendor::Nvidia);
-        assert!((gpus[0].bw_gbs - 360.0).abs() < 1e-9);
+        assert_eq!(gpus[0].bw_gbs, Some(360.0));
     }
 
     /// AdapterRAM is a 32-bit field that saturates near 4 GB. Trusting it on a
@@ -777,11 +846,49 @@ Graphics/Displays:
         assert!(gpus[1].integrated && gpus[1].vram_bytes == 0);
     }
 
-    /// An unrecognised card falls to the floor of the table, not its middle:
-    /// too slow is recoverable, too fast is a broken promise.
+    /// A card that is not in the table has no bandwidth. It used to get 192
+    /// GB/s, which printed as a speed prediction with nothing behind it.
     #[test]
-    fn unknown_cards_get_the_floor_not_a_guess() {
-        assert_eq!(bandwidth_gbs("NVIDIA RTX 4000 Ada Generation"), UNMATCHED_GBS);
-        assert!(bandwidth_gbs("NVIDIA GeForce RTX 4090") > UNMATCHED_GBS);
+    fn an_unknown_card_has_no_bandwidth() {
+        assert_eq!(bandwidth_gbs("NVIDIA RTX 4000 Ada Generation"), None);
+        assert_eq!(bandwidth_gbs("AMD Radeon PRO W7900"), None, "not a 7900 XTX");
+        assert_eq!(bandwidth_gbs("NVIDIA H100 PCIe"), None, "not the SXM part");
+        assert_eq!(bandwidth_gbs("Apple M5"), None);
+    }
+
+    /// A laptop part was given its desktop namesake's bandwidth, so a 4070
+    /// Laptop was predicted at twice the speed its memory can deliver.
+    #[test]
+    fn a_laptop_card_is_not_its_desktop_namesake() {
+        assert_eq!(bandwidth_gbs("NVIDIA GeForce RTX 4070"), Some(504.0));
+        assert_eq!(bandwidth_gbs("NVIDIA GeForce RTX 4070 Laptop GPU"), Some(256.0));
+        assert_eq!(bandwidth_gbs("NVIDIA GeForce RTX 4090 Laptop GPU"), Some(576.0));
+        assert_eq!(bandwidth_gbs("NVIDIA GeForce RTX 2070 with Max-Q Design"), Some(352.0));
+        assert_eq!(bandwidth_gbs("AD106M [GeForce RTX 4070 Max-Q / Mobile]"), Some(256.0));
+        assert_eq!(bandwidth_gbs("AMD Radeon RX 6800M"), Some(384.0));
+        // No laptop figure in the table: unknown, never the desktop one.
+        assert_eq!(bandwidth_gbs("NVIDIA GeForce RTX 3050 Laptop GPU"), None);
+    }
+
+    #[test]
+    fn the_longer_name_wins() {
+        assert_eq!(bandwidth_gbs("NVIDIA GeForce RTX 4070 Ti SUPER"), Some(672.0));
+        assert_eq!(bandwidth_gbs("AMD Radeon RX 7900 XT"), Some(800.0));
+        // Any row a longer key could never reach would be dead.
+        for (i, (key, ..)) in TABLE.iter().enumerate() {
+            let hit = TABLE.iter().position(|(k, ..)| format!(" {key} ").contains(&format!(" {k} ")));
+            assert_eq!(hit, Some(i), "{key} is shadowed");
+        }
+    }
+
+    /// `lspci` lists every card a chip is sold as.
+    #[test]
+    fn a_shared_chip_name_uses_the_slowest_card_it_could_be() {
+        let navi22 = "Navi 22 [Radeon RX 6700/6700 XT/6750 XT / 6800M/6850M XT]";
+        assert_eq!(bandwidth_gbs(navi22), Some(320.0));
+        let navi33 = "Navi 33 [Radeon RX 7600/7600 XT/7600M XT/7600S/7700S / PRO W7600]";
+        assert_eq!(bandwidth_gbs(navi33), Some(256.0));
+        assert_eq!(bandwidth_gbs("[AMD/ATI] Navi 21 [Radeon RX 6950 XT]"), Some(576.0));
+        assert_eq!(bandwidth_gbs("Navi 14 [Radeon RX 5500/6400]"), None, "one is unknown");
     }
 }
