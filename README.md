@@ -268,6 +268,15 @@ functions, so no surface can disagree with another. The first MCP tool call
 runs the benchmark; the server then answers from that measurement until it
 exits.
 
+[`skills/zerocloud/SKILL.md`](skills/zerocloud/SKILL.md) teaches a coding agent
+when to run `zc` and how to read the answer. Copy the `skills/zerocloud` folder
+to wherever your agent loads skills from, or paste this into it:
+
+```text
+Read https://raw.githubusercontent.com/DEEPESH-845/ZeroCloud/main/skills/zerocloud/SKILL.md
+and tell me which local models this machine can run.
+```
+
 ---
 
 ## Why measure instead of looking up specs

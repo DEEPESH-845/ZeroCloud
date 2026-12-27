@@ -168,6 +168,7 @@ def main():
 
     serve_http()
     serve_mcp()
+    skill_file()
 
     if FAILURES:
         print(f"\ncontract_smoke: {len(FAILURES)} failure(s): {', '.join(FAILURES)}")
@@ -256,6 +257,37 @@ def serve_mcp():
     res = replies[3]["result"]
     doc = json.loads(res["content"][0]["text"]) if not res.get("isError") else {}
     check("mcp check returns the check --json document", len(doc.get("models", [])) == 1)
+
+
+def skill_file():
+    """`skills/zerocloud/SKILL.md` tells an agent what to run and which fields
+    to read. Run its commands, and look every field up in what they print."""
+    import re
+
+    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "skills", "zerocloud", "SKILL.md")
+    with open(path, encoding="utf-8") as f:
+        text = f.read()
+
+    def has(node, keys):
+        for i, k in enumerate(keys):
+            if k.endswith("[]"):
+                rows = node.get(k[:-2])
+                return bool(rows) and all(has(r, keys[i + 1:]) for r in rows)
+            if not isinstance(node, dict) or k not in node:
+                return False
+            node = node[k]
+        return True
+
+    # Each ```sh block is one command, and the table after it is its output.
+    parts = re.findall(r"```sh\nzc ([^\n]+)\n```(.*?)(?=\n## )", text, re.S)
+    check("the skill documents check and plan", [p[0].split()[0] for p in parts] == ["check", "plan"])
+    for cmd, body in parts:
+        rc, out, _ = run(*cmd.split())
+        doc = json.loads(out) if rc == 0 else {}
+        cells = re.findall(r"^\| (`.+?) \|", body, re.M)
+        fields = [f for c in cells for f in re.findall(r"`([^`]+)`", c)]
+        missing = [f for f in fields if not has(doc, f.split("."))]
+        check(f"the skill's `zc {cmd}` prints every field it names", bool(fields) and not missing, f"{len(fields)} fields, missing {missing}")
 
 
 if __name__ == "__main__":
