@@ -58,6 +58,10 @@ if ZC_VERSION='https://github.com/x/releases' ZC_DRY_RUN=1 sh install.sh >/dev/n
 fi
 echo "rejects a URL-shaped tag"
 
+echo "== release build =="
+# The smoke tests below drive the shipped binary, so build this tree's own.
+cargo build --release --quiet
+
 echo "== contracts =="
 # Every promise zc makes to something that is not a human at a terminal:
 # no escape sequences in a pipe, silent stderr, valid JSON, scoped flags,
