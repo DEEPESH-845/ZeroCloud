@@ -3,22 +3,12 @@
 Everything a user downloads comes from one place: a git tag pushed to
 `DEEPESH-845/ZeroCloud`. `.github/workflows/release.yml` does the rest.
 
-## Before the first public release
+## Once per repository
 
-These are one-time and none of them are optional.
-
-- [ ] **The gate.** `zc gate` must exit 0. It currently exits 1 —
+- [ ] **The gate.** `zc gate` should exit 0. It exits 1 today:
       `1 of 2 bare-metal machines`. Cloud runners cannot close this; it needs a
       second physical machine running `zc verify`. See `docs/gate-runbook.md`.
-- [ ] **Set the GitHub repo description and topics.** They are what people see
-      in search and in the sidebar. Topics: `llm`, `local-llm`, `ollama`,
-      `llama-cpp`, `benchmark`, `rust`, `cli`, `hardware`.
-      ```sh
-      gh repo edit --description "What can this laptop actually run, and how fast? Measures your machine and predicts local LLM speed. No network." \
-        --add-topic llm --add-topic local-llm --add-topic ollama \
-        --add-topic llama-cpp --add-topic benchmark --add-topic rust \
-        --add-topic cli --add-topic hardware --homepage ""
-      ```
+      A pre-1.0 release may go out before then, and its notes must say so.
 - [ ] **Turn on branch protection for `main`** so the CI you just added is
       actually a gate and not decoration:
       ```sh
@@ -45,14 +35,14 @@ grep '^version' Cargo.toml
 cargo build --release && ./target/release/zc --version
 
 # 3. Tag and push. A tag with a hyphen (v0.2.0-rc1) publishes as a prerelease.
-git tag -a v0.1.0 -m "v0.1.0"
-git push origin v0.1.0
+git tag -a vX.Y.Z -m "vX.Y.Z"
+git push origin vX.Y.Z
 
 # 4. Watch it build five targets.
 gh run watch "$(gh run list --workflow=release.yml --limit 1 --json databaseId -q '.[0].databaseId')"
 
 # 5. Confirm all ten assets landed (five binaries, five .sha256).
-gh release view v0.1.0 --json assets -q '.assets[].name'
+gh release view vX.Y.Z --json assets -q '.assets[].name'
 ```
 
 Expected asset names — `install.sh` builds these exact strings, so a rename
@@ -70,7 +60,7 @@ Everything below the tag is automated. Run this only when `main` is green and
 you have read the checklist above it:
 
 ```sh
-git tag -a v0.1.0 -m "v0.1.0" && git push origin v0.1.0
+git tag -a vX.Y.Z -m "vX.Y.Z" && git push origin vX.Y.Z
 ```
 
 `release.yml` then creates the release, builds five targets, runs
