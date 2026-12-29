@@ -44,7 +44,7 @@ HF = "https://huggingface.co"
 UA = {"User-Agent": "zerocloud-ingest/0.1 (+https://github.com/zerocloud/zerocloud)"}
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DEFAULT_MANIFEST = os.path.join(ROOT, "scripts", "models.txt")
-OUT_DIR = os.path.join(ROOT, "data", "models")
+OUT_DIR = os.path.join(ROOT, "crates", "zc-model", "data", "models")
 
 # Quantisations worth carrying, with llama.cpp's published bits-per-weight.
 #
@@ -412,6 +412,16 @@ def self_test():
     `cargo test -p zc-model` in turn checks against hand-computed KV bytes — so
     a break here means the ingest disagrees with arithmetic done by hand.
     """
+    # The weekly PR only picks up this path. An old run may have left valid
+    # JSON files in the former data/models directory.
+    catalog = os.path.normpath("crates/zc-model/data/models")
+    assert os.path.relpath(OUT_DIR, ROOT) == catalog, f"unexpected catalog directory: {OUT_DIR}"
+    assert os.path.isdir(OUT_DIR), f"missing catalog directory: {OUT_DIR}"
+    with os.scandir(OUT_DIR) as entries:
+        assert any(e.name.endswith(".json") and e.is_file() for e in entries), (
+            f"no catalog JSON files in {OUT_DIR}"
+        )
+
     llama = {
         "model_type": "llama", "num_hidden_layers": 32, "hidden_size": 4096,
         "num_attention_heads": 32, "num_key_value_heads": 8, "vocab_size": 128256,
