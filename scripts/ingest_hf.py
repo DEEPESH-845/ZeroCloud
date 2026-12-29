@@ -418,9 +418,10 @@ def self_test():
     assert os.path.relpath(OUT_DIR, ROOT) == catalog, f"unexpected catalog directory: {OUT_DIR}"
     assert os.path.isdir(OUT_DIR), f"missing catalog directory: {OUT_DIR}"
     with os.scandir(OUT_DIR) as entries:
-        assert any(e.name.endswith(".json") and e.is_file() for e in entries), (
-            f"no catalog JSON files in {OUT_DIR}"
-        )
+        # Rust's Path::extension treats a bare .json as an extensionless file.
+        assert any(
+            e.name != ".json" and e.name.endswith(".json") and e.is_file() for e in entries
+        ), f"no catalog JSON files in {OUT_DIR}"
 
     llama = {
         "model_type": "llama", "num_hidden_layers": 32, "hidden_size": 4096,
