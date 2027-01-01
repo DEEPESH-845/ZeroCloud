@@ -112,8 +112,10 @@ zc check
 
 zc plan MODEL [--context N] [--quant Q] [--kv f16|q8|q4] [--target-tps T]
     PRECONDITIONS  none. No network, no runtime, no model files required.
-    SIDE EFFECTS   same as `zc check` -- it benchmarks this machine in order to
-                   say how far short of the requirement it falls.
+    SIDE EFFECTS   benchmarks memory and compute, in order to say how far short
+                   of the requirement this machine falls. The disk is measured,
+                   as `zc check` does, only if --context is under 2048 and a
+                   model that just fits would still read from it.
     EXIT CODES     0 planned, 1 no such model or quantisation, 2 bad argument
                    or a context past what the model was trained for.
     AGENT USAGE    The inverse of `zc check`: starts from a model and reports
@@ -367,6 +369,11 @@ fn main() {
         .filter(|_| cmd == "check")
         .filter(|a| hf::looks_like_repo_id(a))
         .cloned();
+    if hf_repo.is_some() && (as_json || card) {
+        eprintln!("`zc check <hf-repo-id>` has no --json or --card output yet -- it reports memory");
+        eprintln!("only, and the shape is not settled. Drop --json, or use a catalog id.");
+        std::process::exit(2);
+    }
     let tui = cmd == "check" && interactive && hf_repo.is_none() && !card;
 
     // `zc plan` needs a model, and its own flags parsed before the benchmark
@@ -397,6 +404,10 @@ fn main() {
                 std::process::exit(2);
             }
         };
+        if let Err((code, msg)) = plan_cmd::precheck(&model, ctx, quant.as_deref()) {
+            eprintln!("{msg}");
+            std::process::exit(code);
+        }
         Some((model, ctx, tps))
     } else {
         None
@@ -404,7 +415,7 @@ fn main() {
 
     // Both subcommands need the same measured facts, and measuring twice could
     // give two different answers if thermal state shifted between them.
-    let m = machine::probe();
+    let mut m = if plan_args.is_some() { machine::probe_without_disk() } else { machine::probe() };
 
     let fit = zc_model::Fit::from_text(&fit_cmd::read_text(&fit_cmd::sources()));
 
@@ -413,14 +424,9 @@ fn main() {
         None if cmd == "doctor" => doctor::run(&m, &fit, kv),
         None if cmd == "plan" => {
             let (model, ctx, tps) = plan_args.expect("plan args parsed above");
-            plan_cmd::run(&m, &fit, kv, &model, ctx, quant.as_deref(), tps, as_json)
+            plan_cmd::run(&mut m, &fit, kv, &model, ctx, quant.as_deref(), tps, as_json)
         }
         None if hf_repo.is_some() => {
-            if as_json || card {
-                eprintln!("`zc check <hf-repo-id>` has no --json or --card output yet -- it reports memory");
-                eprintln!("only, and the shape is not settled. Drop --json, or use a catalog id.");
-                std::process::exit(2);
-            }
             check::run_hf(&m, kv, &hf_repo.unwrap())
         }
         None => check::run(&m, &fit, kv, top, show_all, as_json, tui, card),

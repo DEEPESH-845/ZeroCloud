@@ -32,6 +32,12 @@ pub struct Machine {
 }
 
 impl Machine {
+    /// The measurement [`probe_without_disk`] left out.
+    pub fn measure_disk(&mut self) {
+        self.disk = bench_disk(&self.storage);
+        self.hw.disk_gbs = self.disk.as_ref().map(|d| d.rand_128k_qdn_gbs);
+    }
+
     /// Stable, non-identifying description used to group calibration records.
     ///
     /// The discrete card is part of the machine's identity: two laptops with
@@ -88,7 +94,35 @@ fn select_backend(has_discrete_card: bool, unified: bool, gpus: &[gpu::Gpu]) -> 
     }
 }
 
+fn bench_disk(storage: &storage::Storage) -> Option<disk::DiskResult> {
+    let mut pr = zc_report::progress::Progress::new(zc_report::charset::detect());
+    pr.start("disk");
+    let disk = disk::measure(storage.bench_file.as_deref(), &storage.model_dir, 16).ok();
+    match &disk {
+        Some(d) => pr.done(&format!(
+            "{:.2} GB/s random 128K @QD{}",
+            d.rand_128k_qdn_gbs, d.queue_depth
+        )),
+        // Unmeasurable is a real outcome here, not an error to hide: the
+        // prediction drops streaming speed rather than substituting one.
+        None => pr.done("not measurable"),
+    }
+    disk
+}
+
+/// Every measurement, for the commands that report them.
 pub fn probe() -> Machine {
+    probe_with(true)
+}
+
+/// Everything but the disk, which is most of the benchmark's time and, on a
+/// machine with no large file to read, a 512 MiB write. `disk` is `None` until
+/// [`Machine::measure_disk`], so do not print a report from this.
+pub fn probe_without_disk() -> Machine {
+    probe_with(false)
+}
+
+fn probe_with(with_disk: bool) -> Machine {
     let mut mem = memory::probe();
     let cpu = cpu::probe();
     let env = env::probe(mem.total);
@@ -127,17 +161,7 @@ pub fn probe() -> Machine {
         compute.gflops_nt, compute.threads
     ));
 
-    pr.start("disk");
-    let disk = disk::measure(storage.bench_file.as_deref(), &storage.model_dir, 16).ok();
-    match &disk {
-        Some(d) => pr.done(&format!(
-            "{:.2} GB/s random 128K @QD{}",
-            d.rand_128k_qdn_gbs, d.queue_depth
-        )),
-        // Unmeasurable is a real outcome here, not an error to hide: the
-        // prediction drops streaming speed rather than substituting one.
-        None => pr.done("not measurable"),
-    }
+    let disk = if with_disk { bench_disk(&storage) } else { None };
 
     power.throttled = throttle_before.during(power::Throttle::sample());
 
