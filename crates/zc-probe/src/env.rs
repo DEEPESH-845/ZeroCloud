@@ -211,4 +211,18 @@ mod tests {
         // ARM64 prints Features, not flags, and has no such bit.
         assert!(!super::cpuinfo_reports_hypervisor("Features\t: fp asimd hypervisor\n"));
     }
+
+    /// The gate asks one thing of this tag, whether it is `none`, and reads it
+    /// back from records written long ago.
+    #[test]
+    fn virtualisation_tags_are_stable() {
+        use super::{Env, Virt};
+        let tag = |virt| {
+            Env { os: "linux", arch: "x86_64", virt, memory_ceiling: None, warning: None }.virt_tag()
+        };
+        assert_eq!(tag(None), "none");
+        assert_eq!(tag(Some(Virt::Wsl2)), "wsl2");
+        assert_eq!(tag(Some(Virt::Container)), "container");
+        assert_eq!(tag(Some(Virt::Hypervisor("KVM".into()))), "hypervisor");
+    }
 }

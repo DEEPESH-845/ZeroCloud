@@ -310,3 +310,101 @@ fn quant_family_classification_is_exhaustive() {
         assert_eq!(zc_runtime::ollama::quant_family(label), want, "{label}");
     }
 }
+
+// -- Transport faults -------------------------------------------------------
+
+/// Serve exact bytes once per connection, then close.
+fn spawn_raw(replies: Vec<Vec<u8>>) -> u16 {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+    let port = listener.local_addr().expect("addr").port();
+    std::thread::spawn(move || {
+        for (stream, reply) in listener.incoming().zip(replies) {
+            let Ok(mut sock) = stream else { continue };
+            let _ = sock.write_all(&reply);
+            let _ = sock.shutdown(std::net::Shutdown::Write);
+            // Then drain the request: closing with unread bytes sends RST, which
+            // can discard the reply before the client has read it.
+            let _ = sock.read_to_end(&mut Vec::new());
+        }
+    });
+    port
+}
+
+/// `body` in chunked framing, `size` bytes at a time.
+fn chunked(body: &str, size: usize) -> Vec<u8> {
+    let mut out = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n".to_vec();
+    for c in body.as_bytes().chunks(size) {
+        out.extend(format!("{:x}\r\n", c.len()).bytes());
+        out.extend(c);
+        out.extend(b"\r\n");
+    }
+    out.extend(b"0\r\n\r\n");
+    out
+}
+
+/// A real Ollama answers `Transfer-Encoding: chunked` for any body over 2 KB,
+/// whatever `Connection` says. Read raw, a chunk boundary inside a number
+/// leaves `26\r\n7\r\n00000000`, which parses as a 26-byte model: wrong, and
+/// with nothing to show for it. Every chunk size is tried so that a boundary
+/// falls inside every token, multi-byte characters included.
+#[test]
+fn a_chunked_reply_reads_the_same_wherever_it_is_split() {
+    let body = r#"{"models":[{"name":"modèle:4b","size":2600000000,"details":{"quantization_level":"Q4_K_M"}}]}"#;
+    for size in 1..=body.len() {
+        let r = ep(spawn_raw(vec![chunked(body, size)])).get("/api/tags").expect("get");
+        assert_eq!((r.status, r.body.as_str()), (200, body), "chunk size {size}");
+    }
+}
+
+/// A server that dies mid-reply closes the socket, and a closed socket is also
+/// how a complete reply ends. Only the framing tells them apart, and a cut-off
+/// number is still a number: `"eval_count":128` becomes 12.
+#[test]
+fn a_reply_cut_short_is_an_error_not_a_shorter_answer() {
+    let whole = chunked(OLLAMA_GEN, 50);
+    for cut in [whole.len() - 7, whole.len() / 2] {
+        let port = spawn_raw(vec![whole[..cut].to_vec()]);
+        assert!(ep(port).get("/x").is_err(), "chunked reply cut at {cut} accepted");
+    }
+    let sized = format!("HTTP/1.1 200 OK\r\ncontent-length: {}\r\n\r\n", OLLAMA_GEN.len() + 1);
+    let port = spawn_raw(vec![[sized.as_bytes(), OLLAMA_GEN.as_bytes()].concat()]);
+    assert!(ep(port).get("/x").is_err(), "short Content-Length body accepted");
+
+    // Neither header: the close is the only framing there is, so it stands.
+    let bare = format!("HTTP/1.0 200 OK\r\n\r\n{OLLAMA_GEN}");
+    assert_eq!(ep(spawn_raw(vec![bare.into_bytes()])).get("/x").unwrap().body, OLLAMA_GEN);
+}
+
+/// Chunk sizes come from the far end. One near `usize::MAX` must not overflow
+/// the cursor, and a non-hex one must not be read as zero, i.e. "complete".
+#[test]
+fn a_malformed_chunk_size_is_an_error() {
+    for size in ["ffffffffffffffff", "fffffffffffffffff", "zz", "", "-1", "+5"] {
+        let r = format!("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n{size}\r\nhello\r\n0\r\n\r\n");
+        assert!(ep(spawn_raw(vec![r.into_bytes()])).get("/x").is_err(), "size {size:?} accepted");
+    }
+}
+
+/// An error page must surface as an error from every client. Parsed as a
+/// result it would be a run of 0 tok/s.
+#[test]
+fn a_server_error_is_never_a_measurement() {
+    let down = || b"HTTP/1.1 500 Internal Server Error\r\nContent-Length: 4\r\n\r\noops".to_vec();
+    let ok = |b: &str| format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{b}", b.len()).into_bytes();
+
+    let o = Ollama::at(ep(spawn_raw(vec![ok(OLLAMA_TAGS), down(), down()]))).unwrap();
+    assert!(o.generate("m", 1, 1, 1).unwrap_err().to_string().contains("500"));
+    assert!(o.describe(&InstalledModel::new("m", 1, "Q8_0")).unwrap().is_none());
+    let l = LlamaCpp::at(ep(spawn_raw(vec![ok(LLAMA_PROPS), down()]))).unwrap();
+    assert!(l.generate("m", 1, 1, 1).unwrap_err().to_string().contains("500"));
+    let s = LmStudio::at(ep(spawn_raw(vec![ok(LMS_MODELS), down()]))).unwrap();
+    assert!(s.generate("m", 1, 1, 1).unwrap_err().to_string().contains("500"));
+}
+
+/// MLX defaults to llama.cpp's port and answers `/v1/models` too. Only
+/// `/props` separates them, so a 200 there with nothing of llama.cpp's own in
+/// it must not be enough.
+#[test]
+fn something_else_on_port_8080_is_not_llama_cpp() {
+    assert!(LlamaCpp::at(ep(spawn(1, &[("/props", r#"{"status":"ok"}"#)]))).is_none());
+}

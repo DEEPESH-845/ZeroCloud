@@ -43,7 +43,8 @@ fn parse_attention(obj: &str) -> Option<Attention> {
     }
 }
 
-/// Parse one catalog file. Returns `None` on any missing required field.
+/// Parse one catalog file. Returns `None` on any missing required field, or on
+/// numbers no model could have.
 pub fn parse_model(src: &str) -> Option<ModelSpec> {
     let num = |k: &str| json::number(src, k);
     let spec = ModelSpec {
@@ -56,14 +57,17 @@ pub fn parse_model(src: &str) -> Option<ModelSpec> {
         // Optional: older hand-written entries predate the field, and a model
         // that does not state a trained context is limited only by memory.
         n_ctx_train: num("n_ctx_train").map(|v| v as u32).filter(|&v| v > 0),
-        moe: json::object_at(src, "moe").and_then(|o| {
-            Some(Moe {
+        // A block that is there but unreadable refuses the file. Read as absent,
+        // it would turn a mixture model into a dense one several times slower.
+        moe: match json::object_at(src, "moe") {
+            Some(o) => Some(Moe {
                 n_expert: json::number(o, "n_expert")? as u32,
                 n_active: json::number(o, "n_active")? as u32,
                 expert_params: json::number(o, "expert_params")? as u64,
                 shared_params: json::number(o, "shared_params")? as u64,
-            })
-        }),
+            }),
+            None => None,
+        },
         quants: json::array_objects(src, "quants")
             .iter()
             .filter_map(|q| {
@@ -76,7 +80,7 @@ pub fn parse_model(src: &str) -> Option<ModelSpec> {
             .collect(),
         };
     // A model with no parseable quantisation cannot be predicted for.
-    (!spec.quants.is_empty()).then_some(spec)
+    (!spec.quants.is_empty() && spec.is_plausible()).then_some(spec)
 }
 
 /// Directories searched for catalog files, lowest precedence first.

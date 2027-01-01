@@ -264,12 +264,18 @@ pub fn catalog_match(model: &InstalledModel) -> Option<ModelSpec> {
         .into_iter()
         .filter(|s| {
             let id = squash(&s.id);
-            want.contains(&id) || id.contains(&want)
+            // A name may leave out part of an id, but not a part with a digit in
+            // it: that is the size or the version. `qwen3` names no model.
+            want.contains(&id)
+                || id
+                    .split_once(&want)
+                    .is_some_and(|(a, b)| !(a.to_owned() + b).contains(|c: char| c.is_ascii_digit()))
         })
-        // Longest id wins: `llama-3.1-8b` and `llama-3.1-8b-instruct` both
-        // match a file named for the latter, and the more specific entry is
-        // the right one.
-        .max_by_key(|s| s.id.len())?;
+        // An exact name beats a longer relative: `phi-4` is not `phi-4-mini`.
+        // Otherwise the longest id wins: `llama-3.1-8b` and
+        // `llama-3.1-8b-instruct` both match a file named for the latter, and
+        // the more specific entry is the right one.
+        .max_by_key(|s| (squash(&s.id) == want, s.id.len()))?;
 
     // Cross-check whatever the runtime volunteered. Within 2% absorbs the
     // difference between an advertised parameter count and a counted one.
@@ -461,5 +467,47 @@ mod tests {
             ..m
         };
         assert!(catalog_match(&ok).is_some());
+    }
+
+    /// Every catalog entry, named the two ways a runtime would name it, joins
+    /// itself and not a sibling: `qwen2.5-7b` must not answer for
+    /// `qwen2.5-coder-7b`, nor `llama-3.1-8b` for the distill built on it.
+    #[test]
+    fn every_catalog_model_joins_itself() {
+        for spec in zc_model::catalog::builtin() {
+            for q in &spec.quants {
+                for name in [spec.id.clone(), format!("/models/{}-{}.gguf", spec.id, q.name)] {
+                    let m = InstalledModel::new(&name, q.bytes, &q.name);
+                    let got = catalog_match(&m).unwrap_or_else(|| panic!("{name}: no match"));
+                    assert_eq!(got.id, spec.id, "{name} joined the wrong entry");
+                    assert_eq!((got.quants.len(), got.quants[0].bytes), (1, q.bytes));
+                }
+            }
+        }
+    }
+
+    /// Containment runs both ways, and every id contains the empty string and
+    /// most contain a fragment. LM Studio reports no facts to catch a wrong
+    /// join, so `qwen3` became whichever Qwen3 had the longest id.
+    #[test]
+    fn a_name_that_fits_several_entries_matches_none() {
+        for name in ["", "模型", "qwen3", "llama", "b"] {
+            let m = InstalledModel::new(name, 0, "Q4_K_M");
+            let got = catalog_match(&m).map(|s| s.id);
+            assert_eq!(got, None, "{name:?}");
+        }
+    }
+
+    /// `n_embd` and `n_vocab` veto a join just as the parameter count does.
+    #[test]
+    fn any_disagreeing_fact_rejects_the_match() {
+        let right = InstalledModel {
+            n_embd: Some(4096),
+            n_vocab: Some(128_256),
+            ..InstalledModel::new("llama-3.1-8b", 4_920_000_000, "Q4_K_M")
+        };
+        assert!(catalog_match(&right).is_some());
+        assert!(catalog_match(&InstalledModel { n_embd: Some(4097), ..right.clone() }).is_none());
+        assert!(catalog_match(&InstalledModel { n_vocab: Some(32_000), ..right }).is_none());
     }
 }

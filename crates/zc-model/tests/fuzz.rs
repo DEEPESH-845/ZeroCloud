@@ -112,3 +112,60 @@ fn an_overflowing_number_does_not_wrap() {
         "an overflowing exponent came back as {v:?}"
     );
 }
+
+/// Catalog files are contributed by pull request and read from a directory the
+/// user names, so a parsed entry still holds a stranger's numbers. Every number
+/// in every shipped file is replaced in turn. The entry may be refused; if it is
+/// accepted, the prediction must be a finite, ordered range.
+#[test]
+fn no_catalog_number_breaks_a_prediction() {
+    use zc_model::{predict, Backend, Hardware, KvPrecision};
+
+    let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/data/models");
+    let hw = |vram_bytes| Hardware {
+        backend: if vram_bytes > 0 { Backend::Discrete } else { Backend::Cpu },
+        ram_bw_gbs: 50.0,
+        ram_bw_peak_gbs: 60.0,
+        disk_gbs: Some(2.0),
+        gflops: 400.0,
+        usable_bytes: 13 << 30,
+        threads: 8,
+        vram_bytes,
+        vram_bw_gbs: Some(400.0),
+        vram_bw_measured: false,
+    };
+    let (mut tried, mut accepted) = (0, 0);
+    for entry in std::fs::read_dir(dir).expect("catalog").flatten() {
+        let src = std::fs::read_to_string(entry.path()).expect("read");
+        // Each run of digits that follows a colon is a value.
+        let spots: Vec<(usize, usize)> = src
+            .match_indices(':')
+            .filter_map(|(i, _)| {
+                let start = i + 1 + src[i + 1..].find(|c: char| c != ' ')?;
+                let len = src[start..].find(|c: char| !c.is_ascii_digit())?;
+                (len > 0).then_some((start, start + len))
+            })
+            .collect();
+        assert!(spots.len() >= 6, "{}: found no numbers to replace", entry.path().display());
+        for (a, b) in spots {
+            for v in ["0", "1", "-1", "0.5", "4294967295", "18446744073709551615", "1e300", "null"] {
+                let bad = format!("{}{v}{}", &src[..a], &src[b..]);
+                tried += 1;
+                let Some(spec) = zc_model::catalog::parse_model(&bad) else { continue };
+                accepted += 1;
+                for q in &spec.quants {
+                    for hw in [hw(0), hw(8 << 30)] {
+                        let at = || format!("{} with {v} at byte {a}", entry.path().display());
+                        let p = predict::predict(&spec, q, &hw, KvPrecision::F16, 512, 512);
+                        let (lo, hi) = p.decode_tok_s.expect("bandwidths are known");
+                        assert!(lo.is_finite() && hi.is_finite() && lo <= hi && hi > 0.0, "{}: {lo}-{hi}", at());
+                        assert!(p.resident_fraction.is_finite(), "{}", at());
+                        assert!(spec.active_params() <= spec.params, "{}: more active than total", at());
+                    }
+                }
+            }
+        }
+    }
+    // Both outcomes have to occur, or the loop proved nothing.
+    assert!(accepted > 0 && accepted < tried, "{accepted} of {tried} accepted");
+}
