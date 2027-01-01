@@ -101,6 +101,10 @@ pub fn run(r: &Report, cs: Charset) -> std::io::Result<()> {
 
     let view = View::from_report(r);
     let mut s = State::new(0);
+    // What the terminal currently shows, and the size it was drawn for.
+    // Empty means unknown, which forces a full repaint.
+    let mut shown: Vec<String> = Vec::new();
+    let mut shown_at = (0, 0);
 
     loop {
         let (w, h) = terminal::size().unwrap_or((80, 24));
@@ -108,32 +112,83 @@ pub fn run(r: &Report, cs: Charset) -> std::io::Result<()> {
         let (rows, total) = visible_rows(r, &s);
         s.set_len(rows.len());
         s.scroll_into_view(body_height(h));
+        if shown_at != (w, h) {
+            shown.clear();
+            shown_at = (w, h);
+        }
 
         let lines = frame(&view, &rows, total, &s, cs, w, h);
-        queue!(out, terminal::Clear(terminal::ClearType::All))?;
-        for (i, l) in lines.iter().enumerate() {
-            queue!(out, cursor::MoveTo(0, i as u16))?;
-            write!(out, "{l}")?;
-        }
+        let mut buf = Vec::new();
+        paint(&mut buf, &shown, &lines)?;
+        // One write, so a full frame is not split by stdout's line buffer.
+        out.write_all(&buf)?;
         out.flush()?;
+        shown = lines;
 
-        match event::read()? {
-            Event::Key(k) => {
-                if let Some(key) = to_key(k) {
-                    // Resolve against the filter state *before* the borrow, so
-                    // 'j' is a cursor move when navigating and a letter when
-                    // typing a search.
-                    let key = vim_key(key, s.filtering);
-                    if on_key(&mut s, key) == Action::Quit {
-                        return Ok(());
+        // Take every key already waiting before painting again: a held key on
+        // a slow link otherwise queues one frame per repeat. The row set is
+        // refreshed between keys, so each acts on the state it would have
+        // seen with a frame in between. Bounded, so a flood still paints.
+        let mut waiting = true;
+        let mut taken = 0;
+        while waiting {
+            match event::read()? {
+                Event::Key(k) => {
+                    if let Some(key) = to_key(k) {
+                        // Resolve against the filter state *before* the borrow,
+                        // so 'j' is a cursor move when navigating and a letter
+                        // when typing a search.
+                        let key = vim_key(key, s.filtering);
+                        if on_key(&mut s, key) == Action::Quit {
+                            return Ok(());
+                        }
+                        s.set_len(visible_rows(r, &s).0.len());
+                        s.scroll_into_view(body_height(h));
                     }
                 }
+                // The terminal may have reflowed or cleared what was there,
+                // even if it ends up the same size. Draw everything again.
+                Event::Resize(_, _) => shown.clear(),
+                _ => {}
             }
-            // A resize just redraws: the next pass reads the new size.
-            Event::Resize(_, _) => {}
-            _ => {}
+            taken += 1;
+            waiting = taken < 256 && event::poll(std::time::Duration::ZERO)?;
         }
     }
+}
+
+/// Write what turns the screen `old` into `new`: only the lines that differ,
+/// or everything when `old` is not a frame of the same height.
+///
+/// Whole lines, never spans inside one: a span needs the column a character
+/// landed on, and some terminals draw the dots two columns wide.
+fn paint(out: &mut impl Write, old: &[String], new: &[String]) -> std::io::Result<()> {
+    let full = old.len() != new.len();
+    if full {
+        queue!(out, terminal::Clear(terminal::ClearType::All))?;
+    }
+    for (i, l) in new.iter().enumerate() {
+        if full {
+            if l.is_empty() {
+                continue;
+            }
+        } else if old[i] == *l {
+            continue;
+        }
+        queue!(out, cursor::MoveTo(0, i as u16))?;
+        // Before the text, not after: after a line that fills the window the
+        // cursor sits on the last column, and erasing there eats it.
+        if !full && !same_width_ascii(&old[i], l) {
+            queue!(out, terminal::Clear(terminal::ClearType::UntilNewLine))?;
+        }
+        out.write_all(l.as_bytes())?;
+    }
+    Ok(())
+}
+
+/// True when `new` certainly covers every cell `old` drew.
+fn same_width_ascii(old: &str, new: &str) -> bool {
+    old.is_ascii() && new.is_ascii() && new.len() >= old.len()
 }
 
 #[cfg(test)]
@@ -172,5 +227,92 @@ mod tests {
         // Plain 'c' is not a quit.
         let e = KeyEvent::new(KeyCode::Char('c'), KeyModifiers::NONE);
         assert_eq!(to_key(e), Some(Key::Char('c')));
+    }
+
+    /// A terminal just big enough to check `paint`: cursor moves, erases, text.
+    struct Screen(Vec<Vec<char>>, usize, usize);
+    impl Screen {
+        fn new(w: usize, h: usize) -> Screen {
+            Screen(vec![vec!['#'; w]; h], 0, 0)
+        }
+        fn feed(&mut self, b: &[u8]) {
+            let s = std::str::from_utf8(b).unwrap();
+            let mut it = s.chars();
+            while let Some(c) = it.next() {
+                if c != '\x1b' {
+                    assert!(self.2 < self.0[0].len(), "wrote past the width");
+                    self.0[self.1][self.2] = c;
+                    self.2 += 1;
+                    continue;
+                }
+                assert_eq!(it.next(), Some('['));
+                let mut arg = String::new();
+                let end = loop {
+                    let c = it.next().unwrap();
+                    if c.is_ascii_alphabetic() {
+                        break c;
+                    }
+                    arg.push(c);
+                };
+                match end {
+                    'H' => {
+                        let (y, x) = arg.split_once(';').unwrap();
+                        self.1 = y.parse::<usize>().unwrap() - 1;
+                        self.2 = x.parse::<usize>().unwrap() - 1;
+                    }
+                    'J' => self.0.iter_mut().flatten().for_each(|c| *c = ' '),
+                    // A cursor past the last column erases the last one, as
+                    // xterm does.
+                    'K' => {
+                        let x = self.2.min(self.0[0].len() - 1);
+                        self.0[self.1][x..].iter_mut().for_each(|c| *c = ' ');
+                    }
+                    other => panic!("unexpected sequence {other}"),
+                }
+            }
+        }
+    }
+
+    /// Repainting only what changed must leave the screen exactly as drawing
+    /// the whole frame would, for any pair of frames.
+    #[test]
+    fn a_partial_repaint_matches_a_full_one() {
+        let (w, h) = (12usize, 6usize);
+        let mut x = 1u64;
+        let mut rnd = |n: u64| {
+            x = x.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            (x >> 33) % n
+        };
+        let mut partial = Screen::new(w, h);
+        let mut old: Vec<String> = Vec::new();
+        for _ in 0..5000 {
+            let new: Vec<String> = (0..h)
+                .map(|i| match rnd(3) {
+                    0 if !old.is_empty() => old[i].clone(),
+                    _ => (0..rnd(w as u64 + 1))
+                        .map(|_| ['a', ' ', '\u{25cf}', '\u{2500}', '>'][rnd(5) as usize])
+                        .collect::<String>()
+                        .trim_end()
+                        .to_string(),
+                })
+                .collect();
+            let mut b = Vec::new();
+            paint(&mut b, &old, &new).unwrap();
+            partial.feed(&b);
+            let mut whole = Screen::new(w, h);
+            let mut b = Vec::new();
+            paint(&mut b, &[], &new).unwrap();
+            whole.feed(&b);
+            assert_eq!(partial.0, whole.0);
+            old = new;
+        }
+    }
+
+    #[test]
+    fn an_unchanged_frame_writes_nothing() {
+        let f = vec!["a".to_string(), String::new()];
+        let mut b = Vec::new();
+        paint(&mut b, &f, &f).unwrap();
+        assert!(b.is_empty());
     }
 }
