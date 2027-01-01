@@ -94,6 +94,17 @@ class Tui:
         os.write(self.m, keys)
         return self.pump(wait, until)
 
+    def resize(self, rows, cols, until):
+        """Change the window size and wait for the frame that answers it.
+
+        SIGWINCH is sent explicitly: setting the size on the master only
+        signals the pty's foreground process group, which the child is not
+        reliably in. The `j` makes certain there is a frame to measure.
+        """
+        fcntl.ioctl(self.m, termios.TIOCSWINSZ, struct.pack("HHHH", rows, cols, 0, 0))
+        self.p.send_signal(signal.SIGWINCH)
+        return self.send(b"j", wait=5.0, until=until)
+
     def close(self):
         if self.p.poll() is None:
             self.p.kill()
@@ -108,6 +119,16 @@ def footer_count(text):
     plain = re.sub(r"\x1b\[[0-9;?]*[A-Za-z]", "\n", text)
     hits = re.findall(r"(\d+) of (\d+) ", plain)
     return (int(hits[-1][0]), int(hits[-1][1])) if hits else None
+
+
+def redrawn(text):
+    """A whole new frame has arrived: a clear, then everything to the footer.
+
+    The clear is what makes this exact. `pump` may have stopped part-way
+    through the previous frame, and the rest of that one has no clear in it.
+    """
+    _, clear, frame = text.rpartition("\x1b[2J")
+    return bool(clear) and footer_count(frame) is not None
 
 
 def main():
@@ -161,22 +182,17 @@ def main():
         "enter shows the derivation",
         all(w in pane for w in ("weights", "bandwidth", "eta", "context")),
     )
-    t.send(b"\r")
+    t.send(b"\r", until=redrawn)
 
     # The help overlay lists the keys.
     helped = t.send(b"?", until=lambda x: "filter by name" in x)
     check("? lists the keys", "filter by name" in helped)
-    t.send(b"\x1b")
+    # Waiting for the frame matters here: an escape the app has not read yet
+    # joins the next key into Alt-<key>.
+    t.send(b"\x1b", until=redrawn)
 
-    # Resize must reflow, never overrun. SIGWINCH is sent explicitly: setting
-    # the window size on the master only signals the pty's foreground process
-    # group, which the child is not reliably in, and without it this check
-    # measures an empty capture and passes for the wrong reason.
-    fcntl.ioctl(t.m, termios.TIOCSWINSZ, struct.pack("HHHH", 14, 54, 0, 0))
-    t.p.send_signal(signal.SIGWINCH)
-    # A resize alone triggers a redraw, but nudge the cursor so there is
-    # certain to be a frame to measure.
-    resized = t.send(b"j", wait=2.0)
+    # Resize must reflow, never overrun.
+    resized = t.resize(14, 54, until=redrawn)
     lines = [
         l.rstrip()
         for l in re.sub(r"\x1b\[[0-9;?]*[A-Za-z]", "\n", resized).split("\n")
@@ -189,6 +205,13 @@ def main():
         f"{len(lines)} lines",
     )
     check("reflows on resize without overrunning", 0 < widest <= 54, f"widest {widest}")
+
+    # Too small to draw: say so rather than paint something unreadable. The size
+    # is read again for every frame, so shrinking this window takes the same
+    # path as opening in a tiny one, without benchmarking the machine twice.
+    small = t.resize(9, 39, until=lambda x: "too small" in x)
+    check("a tiny terminal says so", "too small" in small)
+    check("the table comes back when there is room", redrawn(t.resize(24, 90, until=redrawn)))
 
     # Quitting restores the shell and leaves the answer behind.
     # No early exit here: the child writes the whole static report on the way
@@ -204,13 +227,6 @@ def main():
     check("the report is left in the scrollback", "== predictions ==" in tail)
     check("the alternate screen is released", "?1049l" in tail)
     t.close()
-
-    # Too small to draw: say so rather than paint something unreadable.
-    small = Tui(rows=9, cols=39)
-    s = small.pump(BOOT, until=lambda x: "too small" in x)
-    check("a tiny terminal says so", "too small" in s)
-    small.send(b"q", wait=2.0)
-    small.close()
 
     if FAILURES:
         print(f"\ntui_smoke: {len(FAILURES)} failure(s): {', '.join(FAILURES)}")
