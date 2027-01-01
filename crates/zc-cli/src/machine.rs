@@ -88,7 +88,26 @@ fn select_backend(has_discrete_card: bool, unified: bool, gpus: &[gpu::Gpu]) -> 
     }
 }
 
+/// What the benchmarks found: the slow, repeatable part of a probe.
+#[derive(Debug)]
+pub struct Measured {
+    pub ram: ram::RamResult,
+    pub compute: compute::ComputeResult,
+    pub disk: Option<disk::DiskResult>,
+}
+
+/// Probe and benchmark this machine, always measuring.
 pub fn probe() -> Machine {
+    probe_with(None)
+}
+
+/// The same, except that a burst of commands may share one measurement. See
+/// `reuse`. Never for `zc verify`: its records claim the time they were taken.
+pub fn probe_reusing() -> Machine {
+    probe_with(crate::reuse::path().as_deref())
+}
+
+fn probe_with(reuse: Option<&std::path::Path>) -> Machine {
     let mut mem = memory::probe();
     let cpu = cpu::probe();
     let env = env::probe(mem.total);
@@ -107,37 +126,13 @@ pub fn probe() -> Machine {
     let mut counts = vec![1usize, 2, p_threads, cpu.physical as usize];
     counts.sort_unstable();
     counts.dedup();
-    // The three measurements are the slow part -- seconds on a fast laptop,
-    // far longer on the DRAM-less drives this tool targets -- and the terminal
-    // used to sit dead for all of it. Announce each before running it.
-    // Nothing is written when stderr is not a terminal.
-    let mut pr = zc_report::progress::Progress::new(zc_report::charset::detect());
-
-    pr.start("ram");
-    let ram = ram::measure(&counts);
-    pr.done(&format!(
-        "{:.0} GB/s peak @{}t",
-        ram.peak_gbs, ram.peak_threads
-    ));
-
-    pr.start("compute");
-    let compute = compute::measure(p_threads);
-    pr.done(&format!(
-        "{:.0} GFLOPS f32 @{}t",
-        compute.gflops_nt, compute.threads
-    ));
-
-    pr.start("disk");
-    let disk = disk::measure(storage.bench_file.as_deref(), &storage.model_dir, 16).ok();
-    match &disk {
-        Some(d) => pr.done(&format!(
-            "{:.2} GB/s random 128K @QD{}",
-            d.rand_128k_qdn_gbs, d.queue_depth
-        )),
-        // Unmeasurable is a real outcome here, not an error to hide: the
-        // prediction drops streaming speed rather than substituting one.
-        None => pr.done("not measurable"),
-    }
+    let Measured { ram, compute, disk } = reuse.and_then(crate::reuse::load).unwrap_or_else(|| {
+        let m = measure(&counts, p_threads, &storage);
+        if let Some(p) = reuse {
+            crate::reuse::save(p, &m);
+        }
+        m
+    });
 
     power.throttled = throttle_before.during(power::Throttle::sample());
 
@@ -197,6 +192,41 @@ pub fn probe() -> Machine {
         budget_idle,
         budget_now,
     }
+}
+
+fn measure(counts: &[usize], p_threads: usize, storage: &storage::Storage) -> Measured {
+    // The three measurements are the slow part -- seconds on a fast laptop,
+    // far longer on the DRAM-less drives this tool targets -- and the terminal
+    // used to sit dead for all of it. Announce each before running it.
+    // Nothing is written when stderr is not a terminal.
+    let mut pr = zc_report::progress::Progress::new(zc_report::charset::detect());
+
+    pr.start("ram");
+    let ram = ram::measure(counts);
+    pr.done(&format!(
+        "{:.0} GB/s peak @{}t",
+        ram.peak_gbs, ram.peak_threads
+    ));
+
+    pr.start("compute");
+    let compute = compute::measure(p_threads);
+    pr.done(&format!(
+        "{:.0} GFLOPS f32 @{}t",
+        compute.gflops_nt, compute.threads
+    ));
+
+    pr.start("disk");
+    let disk = disk::measure(storage.bench_file.as_deref(), &storage.model_dir, 16).ok();
+    match &disk {
+        Some(d) => pr.done(&format!(
+            "{:.2} GB/s random 128K @QD{}",
+            d.rand_128k_qdn_gbs, d.queue_depth
+        )),
+        // Unmeasurable is a real outcome here, not an error to hide: the
+        // prediction drops streaming speed rather than substituting one.
+        None => pr.done("not measurable"),
+    }
+    Measured { ram, compute, disk }
 }
 
 #[cfg(test)]
