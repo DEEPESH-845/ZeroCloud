@@ -22,6 +22,10 @@ Numbers that were guessed are now measured or left blank, and AI agents can ask
   `unknown`.** `decode_tok_s.low`/`high`, `raw_seconds_per_token`,
   `vram_bw_gbs`, `disk_gbs` and `gpus[].bw_gbs` are null when the value is not
   known. See the first three fixes below.
+- **`zc plan` answers in about 0.35 s instead of 2.3 s on an M5**, because it no
+  longer benchmarks the disk when the answer cannot depend on it. It also stops
+  writing a 512 MiB scratch file on machines with no large file to read. A
+  mistyped model is refused before the benchmark instead of after it.
 
 ### Fixed
 
@@ -65,6 +69,21 @@ Numbers that were guessed are now measured or left blank, and AI agents can ask
   payload. Contributors got a GitHub "new file" page with the filename filled
   in and nothing in it. It now launches through `rundll32
   url.dll,FileProtocolHandler`, which has no shell to re-parse the argument.
+- **`zc plan` and `zc check <hf-repo-id>` ignored the memory on a discrete
+  GPU**, so a model that fitted on the card was reported as over budget.
+- **`zc verify` could record a perfect prediction from a run that reported no
+  speed.** The error was stored as 0%, which `zc gate` counted in its favour.
+  Such a run is now refused, and nothing is recorded.
+- **`zc verify` misread some replies from local runtimes.** Chunked replies were
+  not decoded, and a reply cut short was accepted as complete.
+- **`zc verify` misread some Ollama models.** Escaped quotes in a chat template
+  could hide the metadata after it, a model that does not state its KV heads got
+  a KV cache many times too small, and Mixtral was treated as a dense model.
+- **A model name without its size could match the wrong catalog entry.**
+  `qwen3` alone was compared with an arbitrary Qwen3.
+- **Impossible model metadata produced a prediction.** Numbers no model could
+  have, in a catalog file, a GGUF header or a Hugging Face config, are now
+  refused, as is an unreadable mixture-of-experts block.
 
 ### Added
 
@@ -94,6 +113,8 @@ Numbers that were guessed are now measured or left blank, and AI agents can ask
 - `cargo-deny` in CI: advisories, licences, sources, and a rule asserting
   `crossterm` stays reachable from `zerocloud-tui` alone.
 - `scripts/signal_smoke.py` and `crates/zc-model/tests/fuzz.rs`.
+- Accuracy evals: the error on machines left out of the fit, how often the
+  published range holds, and every recorded run reproduced.
 
 ### Known limitations
 
