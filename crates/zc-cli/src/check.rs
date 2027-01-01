@@ -168,20 +168,13 @@ pub fn run(
 /// Prints the same measured hardware block as `zc check`, then what the
 /// repository's own metadata implies about memory. No decode speed: see
 /// `hf.rs` for why that is a refusal rather than an omission.
-pub fn run_hf(m: &Machine, kv: KvPrecision, repo: &str) -> i32 {
-    let fetched = match crate::hf::fetch_model(repo) {
-        Ok(f) => f,
-        Err(e) => {
-            eprintln!("{e}");
-            return 1;
-        }
-    };
+pub fn run_hf(m: &Machine, kv: KvPrecision, fetched: &crate::hf::Fetched) -> i32 {
     // The hardware block, so the budget the verdict uses is on screen with it.
     let empty = report(m, &Fit::default(), kv, Vec::new(), 0);
     print!("{}", zc_report::text::render(&empty));
     print!(
         "{}",
-        crate::hf::render(&fetched, m.hw.pool_bytes(), kv, UBATCH)
+        crate::hf::render(fetched, m.hw.pool_bytes(), kv, UBATCH)
     );
     0
 }

@@ -413,6 +413,15 @@ fn main() {
         None
     };
 
+    // Fetched before the benchmark: a mistyped repository, or no network,
+    // should cost a request and not two seconds of measuring first.
+    let fetched = hf_repo.as_deref().map(|id| {
+        hf::fetch_model(id).unwrap_or_else(|e| {
+            eprintln!("{e}");
+            std::process::exit(1)
+        })
+    });
+
     // Both subcommands need the same measured facts, and measuring twice could
     // give two different answers if thermal state shifted between them.
     let mut m = if plan_args.is_some() { machine::probe_without_disk() } else { machine::probe() };
@@ -426,9 +435,7 @@ fn main() {
             let (model, ctx, tps) = plan_args.expect("plan args parsed above");
             plan_cmd::run(&mut m, &fit, kv, &model, ctx, quant.as_deref(), tps, as_json)
         }
-        None if hf_repo.is_some() => {
-            check::run_hf(&m, kv, &hf_repo.unwrap())
-        }
+        None if fetched.is_some() => check::run_hf(&m, kv, &fetched.expect("fetched above")),
         None => check::run(&m, &fit, kv, top, show_all, as_json, tui, card),
     };
     std::process::exit(code);
