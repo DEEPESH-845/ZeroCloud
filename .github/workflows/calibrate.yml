@@ -18,9 +18,18 @@
 name: calibrate
 
 on:
+  # Only when something that can move a measurement changes. Each run installs a
+  # runtime and pulls a model on three platforms, and a docs commit cannot
+  # change what it finds. Tests and lints on every push and PR live in ci.yml.
   push:
     branches: [main]
-  pull_request:
+    paths:
+      - "crates/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "rust-toolchain*"
+      - ".cargo/**"
+      - ".github/workflows/calibrate.yml"
   workflow_dispatch:
     inputs:
       model:
@@ -46,30 +55,7 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
-  # Fast gate on correctness. Runs natively on each OS, which is strictly
-  # stronger than the cross-target `cargo check` in check.sh.
-  test:
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 20
-    steps:
-      - uses: actions/checkout@v7
-      - uses: Swatinem/rust-cache@v2
-      - name: test
-        run: cargo test --workspace
-      - name: clippy
-        run: cargo clippy --workspace --all-targets -- -D warnings
-
   calibrate:
-    needs: test
-    # Not on pull requests. Each run installs a runtime and pulls a model on
-    # three platforms, so letting every push to every PR trigger it burns
-    # minutes for a measurement nobody reads. Calibration data is wanted from
-    # main and on demand; correctness (the `test` job) still runs on every PR.
-    if: github.event_name != 'pull_request'
     strategy:
       fail-fast: false
       matrix:
@@ -160,9 +146,8 @@ jobs:
   gate:
     needs: calibrate
     # Still runs when a platform fails, so a Windows break does not hide the
-    # data the other two produced -- but not when calibrate was skipped
-    # entirely, which would otherwise report an empty dataset on every PR.
-    if: always() && needs.calibrate.result != 'skipped'
+    # data the other two produced.
+    if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
