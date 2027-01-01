@@ -18,18 +18,26 @@
 //! * **GET, one request per connection, 8 KiB of head, 5 s timeouts.** Nothing
 //!   is read past the head, because no route takes a body.
 //!
-//! ponytail: one connection at a time. Every answer is arithmetic over a
-//! measurement already taken, so a request costs microseconds; threads earn
-//! their place only if a client ever holds a connection open on purpose.
+//! Connections are answered by a fixed set of workers, not because an answer is
+//! slow -- it is arithmetic over a measurement already taken -- but because a
+//! client can be. One that connects and says nothing used to hold the only slot
+//! until its timeout, and everyone else waited behind it.
+//!
+//! ponytail: as many silent clients as there are workers still block the port
+//! until the 5 s limit. A poll loop would lift that; loopback has not needed it.
 
 use crate::{api, machine::Machine};
 use std::io::{Read, Write};
-use std::net::{Ipv4Addr, TcpListener};
-use std::time::Duration;
+use std::net::{Ipv4Addr, TcpListener, TcpStream};
+use std::time::{Duration, Instant};
 use zc_model::Fit;
 
 pub const DEFAULT_PORT: u16 = 8765;
 const MAX_HEAD: usize = 8 * 1024;
+/// How long a client may take over its request head, and over reading its reply.
+const TIMEOUT: Duration = Duration::from_secs(5);
+/// Almost always asleep in `accept`, so they cost a stack each and no more.
+const WORKERS: usize = 32;
 
 pub fn bind(port: u16) -> std::io::Result<TcpListener> {
     TcpListener::bind((Ipv4Addr::LOCALHOST, port))
@@ -46,23 +54,48 @@ pub fn run(listener: TcpListener, m: &Machine, fit: &Fit) -> i32 {
     // stderr, and one line: a script waiting for readiness reads the port from
     // it (useful with --port 0), and stdout stays empty.
     eprintln!("zc serve: listening on http://{addr}  (GET /v1/check, /v1/plan?model=..., /health)");
-    for conn in listener.incoming() {
-        let Ok(mut s) = conn else { continue };
-        let _ = s.set_read_timeout(Some(Duration::from_secs(5)));
-        let _ = s.set_write_timeout(Some(Duration::from_secs(5)));
-        let answer = match read_head(&mut s).and_then(|h| route(&h)) {
-            Ok(Route::Health) => Ok(format!(
-                "{{\"ok\":true,\"version\":\"{}\"}}",
-                env!("CARGO_PKG_VERSION")
-            )),
-            Ok(Route::Check(p)) => api::check(m, fit, &p),
-            Ok(Route::Plan(p)) => api::plan(m, fit, &p),
-            Err(f) => Err(f),
-        };
-        let (status, body) = answer.map_or_else(err, |b| (200, b));
-        let _ = write_response(&mut s, status, &body);
-    }
+    accept(&listener, &|s| answer(s, m, fit));
     0
+}
+
+/// Hand each connection to whichever worker is free. Returns only if every
+/// worker has panicked.
+fn accept(listener: &TcpListener, serve: &(impl Fn(TcpStream) + Sync)) {
+    std::thread::scope(|scope| {
+        for _ in 0..WORKERS {
+            scope.spawn(|| {
+                for conn in listener.incoming() {
+                    match conn {
+                        Ok(s) => serve(s),
+                        // Out of file descriptors, say: every worker would
+                        // otherwise spin on the same error.
+                        Err(_) => std::thread::sleep(Duration::from_millis(50)),
+                    }
+                }
+            });
+        }
+    });
+}
+
+fn answer(mut s: TcpStream, m: &Machine, fit: &Fit) {
+    let answer = match head(&mut s).and_then(|h| route(&h)) {
+        Ok(Route::Health) => Ok(format!(
+            "{{\"ok\":true,\"version\":\"{}\"}}",
+            env!("CARGO_PKG_VERSION")
+        )),
+        Ok(Route::Check(p)) => api::check(m, fit, &p),
+        Ok(Route::Plan(p)) => api::plan(m, fit, &p),
+        Err(f) => Err(f),
+    };
+    let (status, body) = answer.map_or_else(err, |b| (200, b));
+    let _ = write_response(&mut s, status, &body);
+}
+
+/// The request head, within [`TIMEOUT`] however the client paces it.
+fn head(s: &mut TcpStream) -> Result<String, api::Failure> {
+    let _ = s.set_read_timeout(Some(TIMEOUT));
+    let _ = s.set_write_timeout(Some(TIMEOUT));
+    read_head(s, Instant::now() + TIMEOUT)
 }
 
 fn err((status, msg): api::Failure) -> (u16, String) {
@@ -77,12 +110,16 @@ enum Route {
 }
 
 /// Read up to the blank line that ends the request head.
-fn read_head(r: &mut impl Read) -> Result<String, api::Failure> {
+fn read_head(r: &mut impl Read, deadline: Instant) -> Result<String, api::Failure> {
     let mut buf = Vec::with_capacity(1024);
     let mut chunk = [0u8; 1024];
     while !buf.windows(4).any(|w| w == b"\r\n\r\n") {
         if buf.len() > MAX_HEAD {
             return Err((431, "request head over 8 KiB".into()));
+        }
+        // The socket's own timeout starts again on every byte. This does not.
+        if Instant::now() >= deadline {
+            return Err((408, "request head took too long".into()));
         }
         match r.read(&mut chunk) {
             Ok(0) | Err(_) => return Err((400, "incomplete request".into())),
@@ -170,6 +207,7 @@ fn write_response(w: &mut impl Write, status: u16, body: &str) -> std::io::Resul
         403 => "Forbidden",
         404 => "Not Found",
         405 => "Method Not Allowed",
+        408 => "Request Timeout",
         431 => "Request Header Fields Too Large",
         _ => "Error",
     };
@@ -232,9 +270,51 @@ mod tests {
     #[test]
     fn a_head_that_never_ends_is_cut_off() {
         let mut endless = std::io::repeat(b'a');
-        assert_eq!(read_head(&mut endless).unwrap_err().0, 431);
+        assert_eq!(read_head(&mut endless, Instant::now() + TIMEOUT).unwrap_err().0, 431);
         let mut short: &[u8] = b"GET / HTTP/1.1\r\n";
-        assert_eq!(read_head(&mut short).unwrap_err().0, 400);
+        assert_eq!(read_head(&mut short, Instant::now() + TIMEOUT).unwrap_err().0, 400);
+    }
+
+    /// A client sending one byte at a time never trips a per-read timeout.
+    #[test]
+    fn a_dripping_head_runs_out_of_time() {
+        struct Drip;
+        impl Read for Drip {
+            fn read(&mut self, b: &mut [u8]) -> std::io::Result<usize> {
+                std::thread::sleep(Duration::from_millis(5));
+                b[0] = b'a';
+                Ok(1)
+            }
+        }
+        let e = read_head(&mut Drip, Instant::now() + Duration::from_millis(50)).unwrap_err();
+        assert_eq!(e.0, 408);
+    }
+
+    /// Clients that connect and say nothing must not hold up one that asks.
+    #[test]
+    fn silent_clients_do_not_block_the_others() {
+        let listener = bind(0).expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        // Never joined: the workers outlive the test, as they outlive `run`.
+        std::thread::spawn(move || {
+            accept(&listener, &|mut s| {
+                let (status, body) = head(&mut s).map_or_else(err, |_| (200, "{}".into()));
+                let _ = write_response(&mut s, status, &body);
+            })
+        });
+        let silent: Vec<_> = (0..WORKERS - 1)
+            .map(|_| TcpStream::connect(addr).expect("connect"))
+            .collect();
+
+        let t = Instant::now();
+        let mut s = TcpStream::connect(addr).expect("connect");
+        s.write_all(b"GET /health HTTP/1.1\r\nHost: localhost\r\n\r\n").expect("send");
+        let mut reply = String::new();
+        s.read_to_string(&mut reply).expect("reply");
+        assert!(reply.starts_with("HTTP/1.1 200"), "{reply}");
+        // One silent client alone used to cost the whole timeout.
+        assert!(t.elapsed() < TIMEOUT / 2, "waited {:?}", t.elapsed());
+        drop(silent);
     }
 
     #[test]
