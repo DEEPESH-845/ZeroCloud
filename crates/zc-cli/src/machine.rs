@@ -5,7 +5,7 @@
 //! thermal state shifted between them — which would make a calibration record
 //! disagree with the prediction it is supposed to be calibrating.
 
-use zc_bench::{compute, disk, ram};
+use crate::reuse::{compute, disk, ram};
 use zc_model::{predict, Backend, Hardware};
 use zc_probe::{cpu, env, gpu, memory, power, storage};
 

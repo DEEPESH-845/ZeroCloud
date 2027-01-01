@@ -7,6 +7,7 @@ mod hf;
 mod machine;
 mod mcp;
 mod plan_cmd;
+mod reuse;
 mod serve;
 mod share;
 mod verify;
@@ -278,6 +279,12 @@ fn main() {
             eprintln!("`zc {cmd}` does not take {flag} -- run `zc --help`");
             std::process::exit(2);
         }
+    }
+
+    // A calibration record claims the moment it was measured, so `verify` may
+    // not share a benchmark with an earlier command. Everything else may.
+    if cmd != "verify" {
+        reuse::enable();
     }
 
     // `fit` and `gate` read a file; no hardware probe needed.

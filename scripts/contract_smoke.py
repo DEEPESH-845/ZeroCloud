@@ -20,6 +20,7 @@ import json
 import os
 import subprocess
 import sys
+import tempfile
 
 ZC = sys.argv[1] if len(sys.argv) > 1 else "target/release/zc"
 # Windows names the binary zc.exe; accept either so CI can pass one path.
@@ -50,7 +51,16 @@ def main():
     if not os.path.exists(ZC):
         print(f"contract_smoke: {ZC} not built")
         return 1
+    with tempfile.TemporaryDirectory(prefix="zc-contract-") as tmp:
+        # These checks are about what each command prints, so one benchmark
+        # serves them all: the first command measures and the rest reuse it.
+        # Without this, twelve commands each benchmark the machine again, and
+        # that was 29 of the 29.5 seconds this script took on a 4-core VM.
+        os.environ["ZC_REUSE_MEASUREMENT"] = tmp
+        return checks()
 
+
+def checks():
     # -- the TUI must never reach a pipe -------------------------------------
     rc, out, err = run("check", "--top", "3")
     check("check exits 0 when piped", rc == 0, f"exit={rc}")
@@ -60,6 +70,7 @@ def main():
     # -- --json stays machine-readable ---------------------------------------
     rc, out, err = run("check", "--json")
     check("--json exits 0", rc == 0)
+    check("the first command's measurement is reused", all(f"reusing the {b} benchmark" in err for b in ("ram", "compute", "disk")), repr(err[:60]))
     try:
         doc = json.loads(out)
         ok = isinstance(doc.get("schema"), int) and len(doc.get("models", [])) > 0
