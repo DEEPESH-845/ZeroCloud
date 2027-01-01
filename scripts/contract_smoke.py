@@ -56,7 +56,7 @@ def main():
         # serves them all: the first command measures and the rest reuse it.
         # Without this, twelve commands each benchmark the machine again, and
         # that was 29 of the 29.5 seconds this script took on a 4-core VM.
-        os.environ["ZC_REUSE_MEASUREMENT"] = os.path.join(tmp, "measurement")
+        os.environ["ZC_REUSE_MEASUREMENT"] = tmp
         return checks()
 
 
@@ -70,7 +70,7 @@ def checks():
     # -- --json stays machine-readable ---------------------------------------
     rc, out, err = run("check", "--json")
     check("--json exits 0", rc == 0)
-    check("the first command's measurement is reused", "reusing the measurement" in err, repr(err[:60]))
+    check("the first command's measurement is reused", all(f"reusing the {b} benchmark" in err for b in ("ram", "compute", "disk")), repr(err[:60]))
     try:
         doc = json.loads(out)
         ok = isinstance(doc.get("schema"), int) and len(doc.get("models", [])) > 0

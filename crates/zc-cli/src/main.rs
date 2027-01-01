@@ -281,6 +281,12 @@ fn main() {
         }
     }
 
+    // A calibration record claims the moment it was measured, so `verify` may
+    // not share a benchmark with an earlier command. Everything else may.
+    if cmd != "verify" {
+        reuse::enable();
+    }
+
     // `fit` and `gate` read a file; no hardware probe needed.
     if cmd == "fit" {
         std::process::exit(fit_cmd::run());
@@ -317,7 +323,7 @@ fn main() {
                 std::process::exit(1);
             }
         };
-        let m = machine::probe_reusing();
+        let m = machine::probe();
         std::process::exit(serve::run(listener, &m, &fit));
     }
     if !matches!(cmd, "check" | "verify" | "doctor" | "plan") {
@@ -405,11 +411,7 @@ fn main() {
 
     // Both subcommands need the same measured facts, and measuring twice could
     // give two different answers if thermal state shifted between them.
-    let m = if runtime.is_some() {
-        machine::probe()
-    } else {
-        machine::probe_reusing()
-    };
+    let m = machine::probe();
 
     let fit = zc_model::Fit::from_text(&fit_cmd::read_text(&fit_cmd::sources()));
 

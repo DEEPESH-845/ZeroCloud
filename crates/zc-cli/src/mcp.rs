@@ -61,7 +61,7 @@ pub fn run(fit: &Fit) -> i32 {
             continue;
         }
         let reply = handle(&line, &mut |tool, params| {
-            let m = machine.get_or_insert_with(crate::machine::probe_reusing);
+            let m = machine.get_or_insert_with(crate::machine::probe);
             match tool {
                 "check" => api::check(m, fit, params),
                 _ => api::plan(m, fit, params),
