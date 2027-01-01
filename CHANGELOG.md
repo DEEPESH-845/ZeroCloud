@@ -8,7 +8,7 @@ Entries name the *symptom*, because that is what a user recognises.
 
 ## [Unreleased]
 
-## [0.2.0] — 2026-12-27
+## [0.2.0] — 2027-01-02
 
 Numbers that were guessed are now measured or left blank, and AI agents can ask
 `zc` directly.
