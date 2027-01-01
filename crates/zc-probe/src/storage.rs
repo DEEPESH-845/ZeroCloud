@@ -43,6 +43,7 @@ pub struct Storage {
     pub free: u64,
     pub hazards: Vec<Hazard>,
     /// An existing large file we can benchmark against, so we write nothing.
+    /// `None` until [`Storage::find_bench_file`] has looked.
     pub bench_file: Option<PathBuf>,
     /// True when `bench_file` is an actual model file rather than an unrelated
     /// large file we borrowed. Bandwidth is the same either way.
@@ -370,11 +371,6 @@ pub fn probe() -> Storage {
         hazards.push(Hazard::LowSpace(free));
     }
 
-    // Prefer an existing file so the benchmark writes nothing at all.
-    let (weight, any) = find_bench_target(&model_dir, 4);
-    let is_real_weight = weight.is_some();
-    let bench_file = weight.or(any).map(|(p, _)| p);
-
     Storage {
         model_dir,
         mount,
@@ -383,15 +379,48 @@ pub fn probe() -> Storage {
         total,
         free,
         hazards,
-        bench_file,
-        bench_is_weight: is_real_weight,
+        bench_file: None,
+        bench_is_weight: false,
         source,
+    }
+}
+
+impl Storage {
+    /// Look for an existing large file to benchmark against, so the benchmark
+    /// writes nothing at all.
+    ///
+    /// Not part of [`probe`], because it reads the metadata of every file up to
+    /// four levels down. In a home directory with a million files that took
+    /// seconds, and `zc plan` paid it without measuring the disk.
+    pub fn find_bench_file(&mut self) {
+        let (weight, any) = find_bench_target(&self.model_dir, 4);
+        self.bench_is_weight = weight.is_some();
+        self.bench_file = weight.or(any).map(|(p, _)| p);
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Probing alone must not walk the tree. Only the disk benchmark uses what
+    /// the walk finds, and `zc plan` usually runs without it.
+    #[test]
+    fn the_tree_is_searched_only_when_asked() {
+        let dir = std::env::temp_dir().join(format!("zc-bench-file-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("blobs")).expect("temp dir");
+        let big = dir.join("blobs").join("sha256-ab12");
+        // Sparse: the length is what counts, and it takes no space.
+        std::fs::File::create(&big).and_then(|f| f.set_len(MIN_BENCH_BYTES)).expect("file");
+
+        let mut s = probe();
+        assert!(s.bench_file.is_none() && !s.bench_is_weight);
+        s.model_dir = dir.clone();
+        s.find_bench_file();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(s.bench_file, Some(big));
+        assert!(s.bench_is_weight);
+    }
 
     /// Ollama's blobs have no extension, and everything else has no `sha256`.
     #[test]

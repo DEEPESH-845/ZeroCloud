@@ -34,6 +34,7 @@ pub struct Machine {
 impl Machine {
     /// The measurement [`probe_without_disk`] left out.
     pub fn measure_disk(&mut self) {
+        self.storage.find_bench_file();
         self.disk = bench_disk(&self.storage);
         self.hw.disk_gbs = self.disk.as_ref().map(|d| d.rand_128k_qdn_gbs);
     }
@@ -126,7 +127,10 @@ fn probe_with(with_disk: bool) -> Machine {
     let mut mem = memory::probe();
     let cpu = cpu::probe();
     let env = env::probe(mem.total);
-    let storage = storage::probe();
+    let mut storage = storage::probe();
+    if with_disk {
+        storage.find_bench_file();
+    }
     let gpus = gpu::probe();
     if mem.firmware_reserved.is_none() {
         // Linux cannot read SMBIOS without root, but amdgpu reports an APU's
