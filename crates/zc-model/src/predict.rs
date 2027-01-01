@@ -67,6 +67,17 @@ pub struct Hardware {
     pub vram_bw_measured: bool,
 }
 
+impl Hardware {
+    /// Everything a model may occupy: host RAM plus the card's own memory.
+    ///
+    /// VRAM is capacity in exactly the same sense host RAM is: it holds weights
+    /// and KV that would otherwise stream from disk. Only the *speed* of what
+    /// lands there differs. Every "does it fit" has to be asked of this figure.
+    pub fn pool_bytes(&self) -> u64 {
+        self.usable_bytes.saturating_add(self.vram_bytes)
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Verdict {
     /// Comfortable for interactive chat.
@@ -203,11 +214,7 @@ pub fn predict_with(
     let compute_buf = spec.compute_buffer_bytes(ubatch);
     let kv_floor = spec.kv_bytes(MIN_USABLE_CTX, kv_prec);
 
-    // VRAM is capacity in exactly the same sense host RAM is: it holds weights
-    // and KV that would otherwise stream from disk. So it joins the pool the
-    // budget is drawn from, and only the *speed* of what lands there differs.
-    let pool = hw.usable_bytes.saturating_add(hw.vram_bytes);
-    let after_bufs = pool.saturating_sub(compute_buf);
+    let after_bufs = hw.pool_bytes().saturating_sub(compute_buf);
     let weights_cached = quant.bytes.min(after_bufs.saturating_sub(kv_floor));
     let for_kv = after_bufs.saturating_sub(weights_cached);
     // Memory is not the only ceiling. A sliding-window model stops accumulating

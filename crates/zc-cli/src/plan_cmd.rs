@@ -150,7 +150,7 @@ pub fn build(
                 kv: req.kv,
                 total: req.total,
                 needs_gbs: predict::required_bandwidth_gbs(spec, q, tps, coef.eta),
-                fits: req.total <= m.budget_idle,
+                fits: req.total <= m.hw.pool_bytes(),
                 decode_tok_s: p.decode_tok_s,
             }
         })
@@ -186,7 +186,7 @@ pub fn text(m: &Machine, plan: &Plan) -> String {
     ));
     o.push_str(&format!(
         "  this machine   {:.2} GiB budget, {:.0} GB/s measured, {}\n\n",
-        gib(m.budget_idle),
+        gib(m.hw.pool_bytes()),
         m.hw.ram_bw_gbs,
         zc_report::text::backend_label(m.backend),
     ));
@@ -196,7 +196,7 @@ pub fn text(m: &Machine, plan: &Plan) -> String {
     ));
     for r in &plan.rows {
         let verdict = match r.decode_tok_s {
-            _ if !r.fits => format!("over by {:.2} GiB", gib(r.total - m.budget_idle)),
+            _ if !r.fits => format!("over by {:.2} GiB", gib(r.total - m.hw.pool_bytes())),
             Some((lo, hi)) => format!("fits, {lo:.0}-{hi:.0} t/s"),
             None => "fits, speed unknown".into(),
         };
@@ -257,7 +257,7 @@ pub fn json(m: &Machine, plan: &Plan) -> String {
         num(plan.target_tps),
         num(plan.eta),
         plan.confidence,
-        m.budget_idle,
+        m.hw.pool_bytes(),
         num(m.hw.ram_bw_gbs),
         zc_report::backend_tag(m.backend),
         rows.join(","),
@@ -352,5 +352,120 @@ mod tests {
     fn an_exact_id_beats_an_ambiguous_prefix() {
         let specs = vec![spec("qwen3-8b"), spec("qwen3-8b-instruct")];
         assert_eq!(resolve(&specs, "qwen3-8b").unwrap().id, "qwen3-8b");
+    }
+
+    fn machine(ram_gib: u64, vram_gib: u64) -> Machine {
+        use zc_probe::{cpu, env, memory, power, storage};
+        let backend = if vram_gib > 0 { zc_model::Backend::Discrete } else { zc_model::Backend::Cpu };
+        let budget = ram_gib << 30;
+        Machine {
+            mem: memory::Memory {
+                total: budget,
+                available: budget,
+                page_size: 4096,
+                firmware_reserved: None,
+                gpu_wired_limit: None,
+                unified: false,
+            },
+            cpu: cpu::Cpu {
+                brand: "test".into(),
+                physical: 8,
+                logical: 8,
+                p_cores: 8,
+                e_cores: 0,
+                smt: false,
+                llc_bytes: 0,
+                cache_line: 64,
+                features: cpu::IsaFeatures::default(),
+                recommended_threads: 8,
+                raw: Vec::new(),
+            },
+            env: env::Env { os: "linux", arch: "x86_64", virt: None, memory_ceiling: None, warning: None },
+            storage: storage::Storage {
+                model_dir: "/".into(),
+                mount: "/".into(),
+                fstype: "ext4".into(),
+                medium: storage::Medium::Nvme,
+                total: 0,
+                free: 0,
+                hazards: Vec::new(),
+                bench_file: None,
+                bench_is_weight: false,
+                source: "test",
+            },
+            gpus: Vec::new(),
+            power: power::Power::default(),
+            ram: zc_bench::ram::RamResult {
+                peak_gbs: 50.0,
+                peak_threads: 8,
+                by_threads: Vec::new(),
+                working_set: 0,
+            },
+            compute: zc_bench::compute::ComputeResult {
+                gflops_1t: 50.0,
+                gflops_nt: 400.0,
+                int8_gops_nt: 400.0,
+                int8_ratio: 1.0,
+                f32_kernel: "test",
+                threads: 8,
+            },
+            disk: None,
+            hw: zc_model::Hardware {
+                backend,
+                ram_bw_gbs: 50.0,
+                ram_bw_peak_gbs: 50.0,
+                disk_gbs: Some(2.0),
+                gflops: 400.0,
+                usable_bytes: budget,
+                threads: 8,
+                vram_bytes: vram_gib << 30,
+                vram_bw_gbs: Some(if vram_gib > 0 { 900.0 } else { 0.0 }),
+                vram_bw_measured: false,
+            },
+            backend,
+            budget_idle: budget,
+            budget_now: budget,
+        }
+    }
+
+    /// Qwen3-32B at Q4_K_M is 18.4 GiB of weights. A 24 GB card holds all of it,
+    /// and `zc check` said so, while `zc plan` compared it with the 13 GiB of
+    /// host RAM alone and answered "over by".
+    #[test]
+    fn a_plan_counts_the_memory_on_the_card() {
+        let plan = |m: &Machine| {
+            build(m, &Fit::default(), KvPrecision::F16, "qwen3-32b", None, Some("Q4_K_M"), None)
+                .unwrap_or_else(|(_, e)| panic!("{e}"))
+        };
+        let gpu = machine(13, 24);
+        let p = plan(&gpu);
+        assert!(p.rows[0].fits);
+        assert!(text(&gpu, &p).contains("37.00 GiB budget"), "{}", text(&gpu, &p));
+        let j = json(&gpu, &p);
+        // Scripts compare `total_bytes` with this themselves.
+        assert_eq!(zc_model::json::number(&j, "budget_bytes"), Some((37u64 << 30) as f64));
+        assert!(zc_model::json::object_at(&j, "decode_tok_s").is_some(), "{j}");
+
+        // Without the card it is still over, by weights + KV + buffers - 13 GiB:
+        // 18.405 + 2 * 64 * 8 * 128 * 4096 * 2 bytes (1 GiB) + 0.258 - 13.
+        let host = machine(13, 0);
+        let p = plan(&host);
+        assert!(!p.rows[0].fits);
+        assert!(text(&host, &p).contains("over by 6.66 GiB"), "{}", text(&host, &p));
+        assert!(json(&host, &p).contains("\"decode_tok_s\":null"));
+    }
+
+    /// Each refusal and its exit code: 1 for a name that is not there, 2 for a
+    /// question with no answer.
+    #[test]
+    fn a_plan_that_cannot_be_made_says_which_kind() {
+        let m = machine(13, 0);
+        let code = |model, ctx, quant| {
+            build(&m, &Fit::default(), KvPrecision::F16, model, ctx, quant, None).err().map(|e| e.0)
+        };
+        assert_eq!(code("qwen3-8b", Some(40_960), None), None);
+        assert_eq!(code("qwen3-8b", Some(40_961), None), Some(2));
+        assert_eq!(code("qwen3-8b", None, Some("Q9_X")), Some(1));
+        assert_eq!(code("no-such-model", None, None), Some(1));
     }
 }

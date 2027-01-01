@@ -388,3 +388,69 @@ pub fn probe() -> Storage {
         source,
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Ollama's blobs have no extension, and everything else has no `sha256`.
+    #[test]
+    fn weights_are_known_by_extension_or_blob_name() {
+        for yes in ["m.gguf", "model-00001-of-00002.safetensors", "sha256-ab12"] {
+            assert!(is_weight_file(Path::new(yes)), "{yes}");
+        }
+        for no in ["movie.mkv", "gguf", "m.gguf.part", "notes-sha256.txt"] {
+            assert!(!is_weight_file(Path::new(no)), "{no}");
+        }
+    }
+
+    /// A sync folder replaces files with stubs that download when read, which
+    /// nothing else in the report would explain.
+    #[test]
+    fn sync_folders_are_named_as_the_user_knows_them() {
+        let p = |s: &str| sync_provider(Path::new(s));
+        assert_eq!(p("/Users/a/Library/Mobile Documents/m").as_deref(), Some("iCloud Drive"));
+        assert_eq!(p("/home/a/Dropbox/models").as_deref(), Some("Dropbox"));
+        assert_eq!(p("/home/a/.ollama/models"), None);
+        let warning = Hazard::CloudSync("Dropbox".into()).to_string();
+        assert!(warning.contains("live in Dropbox, a sync folder"), "{warning}");
+    }
+
+    #[test]
+    fn a_remote_volume_is_a_network_medium_whatever_it_claims() {
+        assert_eq!(classify(Path::new("/"), "apfs", false), Medium::Network);
+        for fs in ["nfs4", "cifs", "smb3", "remote", "afpfs"] {
+            assert_eq!(classify(Path::new("/"), fs, true), Medium::Network, "{fs}");
+        }
+    }
+
+    /// The disk is timed by reading a file that is already there. The largest
+    /// weight is the one to read, a bigger file that is not a weight is second
+    /// choice, and a small one would be timed out of the drive's cache.
+    ///
+    /// Unix only: the files are sparse there and cost no space.
+    #[cfg(unix)]
+    #[test]
+    fn the_benchmark_reads_the_largest_weight_already_on_disk() {
+        let root = std::env::temp_dir().join(format!("zc-storage-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let file = |rel: &str, len: u64| {
+            let p = root.join(rel);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::File::create(&p).unwrap().set_len(len).unwrap();
+            p
+        };
+        file("tiny.gguf", MIN_BENCH_BYTES - 1);
+        let small = find_bench_target(&root, 4);
+        file("a/one.gguf", MIN_BENCH_BYTES);
+        let best = file("a/b/sha256-ff", MIN_BENCH_BYTES + 2);
+        let movie = file("movie.mkv", MIN_BENCH_BYTES + 3);
+        file("a/b/c/d/too-deep.gguf", MIN_BENCH_BYTES + 9);
+        let found = find_bench_target(&root, 4);
+        std::fs::remove_dir_all(&root).unwrap();
+
+        assert_eq!(small, (None, None));
+        assert_eq!(found.0, Some((best, MIN_BENCH_BYTES + 2)));
+        assert_eq!(found.1, Some((movie, MIN_BENCH_BYTES + 3)));
+    }
+}

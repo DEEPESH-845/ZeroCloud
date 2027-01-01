@@ -53,7 +53,9 @@ pub fn quant_from_name(name: &str) -> String {
         if u.starts_with('Q') && u.len() >= 2 && u.as_bytes()[1].is_ascii_digit() {
             return full_label(name, &u);
         }
-        if u.starts_with("IQ") || u.starts_with("MXFP") || u == "F16" || u == "BF16" {
+        // The digit matters: `IQuest-Coder` is a model, not a quantisation.
+        let iq = u.strip_prefix("IQ").is_some_and(|r| r.starts_with(|c: char| c.is_ascii_digit()));
+        if iq || u.starts_with("MXFP") || u == "F16" || u == "BF16" {
             return full_label(name, &u);
         }
     }
@@ -195,5 +197,13 @@ mod tests {
         assert_eq!(owner_tag(r#"{"data":[{"id":"m","owned_by":"vllm"}]}"#), Some("vllm"));
         assert_eq!(owner_tag(r#"{"data":[{"id":"m","owned_by":"mlx-lm"}]}"#), Some("mlx"));
         assert_eq!(owner_tag(r#"{"data":[{"id":"m","owned_by":"library"}]}"#), None);
+    }
+
+    /// A wrong label picks a wrong dequantisation cost, so a model name that
+    /// merely starts like one must come out as unknown.
+    #[test]
+    fn a_model_name_is_not_mistaken_for_a_label() {
+        assert_eq!(quant_from_name("IQuest-Coder-7B.gguf"), "unknown");
+        assert_eq!(quant_from_name("IQuest-Coder-7B-IQ4_XS.gguf"), "IQ4_XS");
     }
 }

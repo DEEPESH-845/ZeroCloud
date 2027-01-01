@@ -4,10 +4,10 @@
 //! full HTTP stack (and with it an async runtime) for that would dwarf the
 //! rest of the binary.
 //!
-//! We send `Connection: close` so the server ends the stream when the body is
-//! done, which lets us read to EOF and skip Content-Length and chunked
-//! decoding entirely. That trade is only acceptable because we are not
-//! reusing connections.
+//! We send `Connection: close` and read to EOF, but the framing still has to be
+//! honoured. Go's server, and so Ollama, chunks any body over 2 KB regardless
+//! of that header, and EOF alone cannot tell a finished reply from a server
+//! that died halfway through one.
 
 use std::io::{Read, Write};
 use std::net::{TcpStream, ToSocketAddrs};
@@ -83,20 +83,71 @@ fn request(host: &str, port: u16, head: &str, body: Option<&str>) -> std::io::Re
     // whole audience is memory-constrained laptops.
     let mut raw = Vec::new();
     stream.take(MAX_RESPONSE_BYTES).read_to_end(&mut raw)?;
-    let text = String::from_utf8_lossy(&raw).into_owned();
+    parse_response(&raw)
+}
 
-    let status = text
+fn invalid(why: &str) -> std::io::Error {
+    std::io::Error::new(std::io::ErrorKind::InvalidData, why.to_string())
+}
+
+fn cut_short() -> std::io::Error {
+    std::io::Error::new(std::io::ErrorKind::UnexpectedEof, "the reply was cut short")
+}
+
+/// Split a complete response into status and body, undoing its framing.
+///
+/// Works on bytes until the end: a chunk boundary may fall inside a multi-byte
+/// character.
+fn parse_response(raw: &[u8]) -> std::io::Result<Response> {
+    let split = raw.windows(4).position(|w| w == b"\r\n\r\n").ok_or_else(cut_short)?;
+    let head = String::from_utf8_lossy(&raw[..split]);
+    let body = &raw[split + 4..];
+
+    let status = head
         .split_whitespace()
         .nth(1)
         .and_then(|s| s.parse().ok())
         .unwrap_or(0);
-    // Headers and body are separated by a blank line.
-    let body = text
-        .split_once("\r\n\r\n")
-        .map(|(_, b)| b.to_string())
-        .unwrap_or_default();
+    let header = |name: &str| {
+        head.lines()
+            .skip(1)
+            .filter_map(|l| l.split_once(':'))
+            .find(|(k, _)| k.trim().eq_ignore_ascii_case(name))
+            .map(|(_, v)| v.trim())
+    };
 
-    Ok(Response { status, body })
+    let body = if header("Transfer-Encoding").is_some_and(|v| v.eq_ignore_ascii_case("chunked")) {
+        dechunk(body)?
+    } else if let Some(n) = header("Content-Length") {
+        let n: usize = n.parse().map_err(|_| invalid("unreadable Content-Length"))?;
+        body.get(..n).ok_or_else(cut_short)?.to_vec()
+    } else {
+        // Neither header: closing the connection is the framing.
+        body.to_vec()
+    };
+    Ok(Response { status, body: String::from_utf8_lossy(&body).into_owned() })
+}
+
+/// Undo chunked transfer encoding. Trailers after the last chunk are ignored.
+fn dechunk(mut b: &[u8]) -> std::io::Result<Vec<u8>> {
+    let mut out = Vec::with_capacity(b.len());
+    loop {
+        let eol = b.windows(2).position(|w| w == b"\r\n").ok_or_else(cut_short)?;
+        let line = std::str::from_utf8(&b[..eol]).map_err(|_| invalid("unreadable chunk size"))?;
+        // A size may be followed by `;extensions`. `from_str_radix` accepts a
+        // leading `+`, which the protocol does not.
+        let size = line.split(';').next().unwrap_or_default().trim();
+        let n = usize::from_str_radix(size, 16)
+            .ok()
+            .filter(|_| !size.starts_with('+'))
+            .ok_or_else(|| invalid("unreadable chunk size"))?;
+        b = &b[eol + 2..];
+        if n == 0 {
+            return Ok(out);
+        }
+        out.extend(b.get(..n).ok_or_else(cut_short)?);
+        b = b[n..].strip_prefix(b"\r\n").ok_or_else(cut_short)?;
+    }
 }
 
 pub fn get(host: &str, port: u16, path: &str) -> std::io::Result<Response> {

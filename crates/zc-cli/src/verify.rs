@@ -203,6 +203,15 @@ pub fn run(
     };
     println!("{} prompt + {} generated tokens", run.prompt_tokens, run.eval_tokens);
 
+    if run.decode_tok_s <= 0.0 {
+        println!(
+            "\n  Not recorded: {} reported no generation speed for this run, so\n  \
+             there is nothing to compare the prediction with.",
+            rt.name()
+        );
+        return 1;
+    }
+
     let cal = calibrate::compare(
         &chosen.name, &quant.name, &pred, &run, spec.active_params(), m.hw.gflops,
     );

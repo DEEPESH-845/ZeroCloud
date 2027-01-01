@@ -163,6 +163,47 @@ pub struct ModelSpec {
 }
 
 impl ModelSpec {
+    /// Whether these numbers can describe a model at all.
+    ///
+    /// A spec is built from someone else's file: a contributed catalog entry, a
+    /// GGUF header, a `config.json`. A zero or an absurd value in one does not
+    /// fail later, it becomes a prediction, so each of those paths asks here
+    /// first. The limits sit far above any real model and low enough that no
+    /// product of them overflows.
+    pub fn is_plausible(&self) -> bool {
+        let dim = |v: u32| (1..=1 << 20).contains(&v);
+        let attention = match self.attention {
+            Attention::Gqa { n_kv_heads, head_dim } => dim(n_kv_heads) && dim(head_dim),
+            Attention::Mla { kv_lora_rank, rope_head_dim } => dim(kv_lora_rank) && dim(rope_head_dim),
+            Attention::Swa { n_kv_heads, head_dim, window, global_every } => {
+                dim(n_kv_heads) && dim(head_dim) && window > 0 && global_every > 0
+            }
+            Attention::Hybrid { attn_layers, n_kv_heads, head_dim, ssm_state_bytes } => {
+                attn_layers <= self.n_layers
+                    && dim(n_kv_heads)
+                    && dim(head_dim)
+                    && ssm_state_bytes <= 1 << 40
+            }
+        };
+        let moe = self.moe.as_ref().is_none_or(|m| {
+            (1..=m.n_expert).contains(&m.n_active)
+                && m.expert_params > 0
+                && m.expert_params
+                    .checked_mul(m.n_active as u64)
+                    .and_then(|v| v.checked_mul(self.n_layers as u64))
+                    .and_then(|v| v.checked_add(m.shared_params))
+                    .is_some_and(|active| active <= self.params)
+        });
+        (1..=10_000).contains(&self.n_layers)
+            && dim(self.n_embd)
+            && (1..=1 << 28).contains(&self.n_vocab)
+            && (1..=1 << 50).contains(&self.params)
+            && attention
+            && moe
+            // Half a bit per weight: a third of the smallest quantisation there is.
+            && self.quants.iter().all(|q| (self.params.div_ceil(16)..=1 << 53).contains(&q.bytes))
+    }
+
     /// Parameters actually read per token.
     ///
     /// For a dense model that is all of them. For MoE it is the shared core

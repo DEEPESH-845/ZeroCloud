@@ -53,8 +53,8 @@ pub struct Calibration {
 }
 
 /// `active_params` and `gflops` are needed to invert the prefill model; they
-/// are not derivable from the prediction alone. `None` when the prediction has
-/// no speed to compare against.
+/// are not derivable from the prediction alone. `None` when either side has no
+/// speed: the prediction, or a run whose runtime reported no usable timings.
 pub fn compare(
     model: &str,
     quant: &str,
@@ -66,6 +66,9 @@ pub fn compare(
     let (lo, hi) = pred.decode_tok_s?;
     let mid = (lo + hi) / 2.0;
     let actual = run.decode_tok_s;
+    if !(actual.is_finite() && actual > 0.0) {
+        return None;
+    }
     let flops = gflops * 1e9;
 
     Some(Calibration {
@@ -73,11 +76,7 @@ pub fn compare(
         quant: quant.to_string(),
         predicted: (lo, hi),
         actual,
-        error_pct: if actual > 0.0 {
-            (mid - actual) / actual * 100.0
-        } else {
-            0.0
-        },
+        error_pct: (mid - actual) / actual * 100.0,
         within_range: actual >= lo && actual <= hi,
         assumed_eta: pred.assumed_eta,
         // The whole point of the exercise.
@@ -266,12 +265,15 @@ mod tests {
         assert!((low.error_pct + 36.0).abs() < 0.1, "{}", low.error_pct);
     }
 
-    /// A zero measurement must not produce NaN or infinity in the record.
+    /// A run with no rate is not a run. It used to yield `error_pct: 0.0`, and
+    /// the gate reads that field as written: a runtime that reported no timings
+    /// was recorded as a perfect prediction.
     #[test]
-    fn zero_measurement_is_handled() {
-        let c = compare("m", "q", &pred(10.0, 20.0, 0.05, 0.62), &run(0.0), 8_000_000_000, 400.0).unwrap();
-        assert_eq!(c.error_pct, 0.0);
-        assert!(c.implied_eta.is_finite());
+    fn a_run_without_a_rate_is_not_a_perfect_prediction() {
+        for rate in [0.0, -1.0, f64::NAN, f64::INFINITY] {
+            let c = compare("m", "q", &pred(10.0, 20.0, 0.05, 0.62), &run(rate), 8_000_000_000, 400.0);
+            assert!(c.is_none(), "{rate} tok/s produced a record: {c:?}");
+        }
     }
 
     /// The prefill inversion: 250 tok/s on an 8B model with 400 GFLOPS means
