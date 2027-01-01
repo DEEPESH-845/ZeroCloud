@@ -96,21 +96,15 @@ pub struct Plan {
     pub rows: Vec<PlanRow>,
 }
 
-/// Compute a plan, or the exit code and message `zc plan` would fail with:
+/// What a plan is about, or the exit code and message `zc plan` fails with:
 /// 1 for no such model or quantisation, 2 for a context past training.
-pub fn build(
-    m: &Machine,
-    fit: &Fit,
-    kv: KvPrecision,
+fn select<'a>(
+    specs: &'a [zc_model::ModelSpec],
     model: &str,
-    ctx: Option<u32>,
+    ctx: u32,
     quant_filter: Option<&str>,
-    target_tps: Option<f64>,
-) -> Result<Plan, (i32, String)> {
-    let specs = catalog::load();
-    let spec = resolve(&specs, model).map_err(|e| (1, e))?;
-    let ctx = ctx.unwrap_or(DEFAULT_CTX);
-    let tps = target_tps.unwrap_or(DEFAULT_TPS);
+) -> Result<(&'a zc_model::ModelSpec, Vec<&'a zc_model::Quant>), (i32, String)> {
+    let spec = resolve(specs, model).map_err(|e| (1, e))?;
 
     // A context past what the model was trained for is not a plan, it is a
     // number. Say so rather than sizing memory for it.
@@ -137,6 +131,29 @@ pub fn build(
             ),
         ));
     }
+    Ok((spec, quants))
+}
+
+/// Whether [`build`] would refuse, asked before the benchmark runs: a typo
+/// should cost the user nothing but the message.
+pub fn precheck(model: &str, ctx: Option<u32>, quant_filter: Option<&str>) -> Result<(), (i32, String)> {
+    select(&catalog::load(), model, ctx.unwrap_or(DEFAULT_CTX), quant_filter).map(|_| ())
+}
+
+/// Compute a plan, or refuse as [`select`] does.
+pub fn build(
+    m: &Machine,
+    fit: &Fit,
+    kv: KvPrecision,
+    model: &str,
+    ctx: Option<u32>,
+    quant_filter: Option<&str>,
+    target_tps: Option<f64>,
+) -> Result<Plan, (i32, String)> {
+    let specs = catalog::load();
+    let ctx = ctx.unwrap_or(DEFAULT_CTX);
+    let tps = target_tps.unwrap_or(DEFAULT_TPS);
+    let (spec, quants) = select(&specs, model, ctx, quant_filter)?;
 
     let rows = quants
         .iter()
@@ -273,9 +290,22 @@ fn num(v: f64) -> String {
     }
 }
 
+/// Whether a speed in this plan is missing for want of the disk's.
+///
+/// A speed is only shown for a model that fits, and at 2048 tokens or more one
+/// that fits is read wholly from memory. Under that, `predict` still reserves
+/// KV for 2048, so a model that only just fits can spill.
+fn needs_disk(m: &Machine, plan: &Plan) -> bool {
+    m.hw.disk_gbs.is_none()
+        && m.hw.vram_bw_gbs.is_some()
+        && plan.rows.iter().any(|r| r.fits && r.decode_tok_s.is_none())
+}
+
+/// `m` may come from `machine::probe_without_disk`; the disk is measured here
+/// if the answer turns out to depend on it.
 #[allow(clippy::too_many_arguments)]
 pub fn run(
-    m: &Machine,
+    m: &mut Machine,
     fit: &Fit,
     kv: KvPrecision,
     model: &str,
@@ -284,7 +314,12 @@ pub fn run(
     target_tps: Option<f64>,
     as_json: bool,
 ) -> i32 {
-    match build(m, fit, kv, model, ctx, quant_filter, target_tps) {
+    let mut plan = build(m, fit, kv, model, ctx, quant_filter, target_tps);
+    if plan.as_ref().is_ok_and(|p| needs_disk(m, p)) {
+        m.measure_disk();
+        plan = build(m, fit, kv, model, ctx, quant_filter, target_tps);
+    }
+    match plan {
         Ok(plan) if as_json => {
             println!("{}", json(m, &plan));
             0
@@ -455,13 +490,64 @@ mod tests {
         assert!(json(&host, &p).contains("\"decode_tok_s\":null"));
     }
 
+    /// `zc plan` skips the disk benchmark, so nothing it prints may depend on
+    /// one it did not run. Every catalog model, on budgets from too small to
+    /// ample: the same answer with and without a disk speed, or a request to
+    /// measure it.
+    #[test]
+    fn a_plan_without_a_disk_speed_is_the_same_plan() {
+        let ids: Vec<String> = catalog::load().into_iter().map(|s| s.id).collect();
+        let (mut shown, mut measured) = (0, 0);
+        for (ram, vram) in [(4, 0), (8, 0), (13, 0), (48, 0), (13, 8), (13, 24)] {
+            let with = machine(ram, vram);
+            let mut without = machine(ram, vram);
+            without.hw.disk_gbs = None;
+            for id in &ids {
+                for ctx in [1, 512, 2048, 4096] {
+                    let plan = |m: &Machine| {
+                        build(m, &Fit::default(), KvPrecision::F16, id, Some(ctx), None, None)
+                            .unwrap_or_else(|(_, e)| panic!("{e}"))
+                    };
+                    let p = plan(&without);
+                    if needs_disk(&without, &p) {
+                        assert!(ctx < 2048, "{id} at {ctx} on {ram}+{vram}");
+                        measured += 1;
+                        continue;
+                    }
+                    shown += p.rows.iter().filter(|r| r.fits).count();
+                    let full = plan(&with);
+                    assert_eq!(text(&without, &p), text(&with, &full), "{id} at {ctx}");
+                    assert_eq!(json(&without, &p), json(&with, &full), "{id} at {ctx}");
+                }
+            }
+        }
+        assert!(shown > 100, "only {shown} speeds compared");
+        // The narrow case is real, not a branch nothing reaches.
+        assert!(measured > 0);
+    }
+
+    /// Measuring cannot supply a GPU bandwidth, so do not spend the time.
+    #[test]
+    fn an_unknown_gpu_speed_does_not_ask_for_the_disk() {
+        let mut m = machine(13, 24);
+        m.hw.disk_gbs = None;
+        m.hw.vram_bw_gbs = None;
+        let p = build(&m, &Fit::default(), KvPrecision::F16, "qwen3-8b", None, None, None)
+            .unwrap_or_else(|(_, e)| panic!("{e}"));
+        assert!(p.rows.iter().any(|r| r.fits && r.decode_tok_s.is_none()));
+        assert!(!needs_disk(&m, &p));
+    }
+
     /// Each refusal and its exit code: 1 for a name that is not there, 2 for a
     /// question with no answer.
     #[test]
     fn a_plan_that_cannot_be_made_says_which_kind() {
         let m = machine(13, 0);
         let code = |model, ctx, quant| {
-            build(&m, &Fit::default(), KvPrecision::F16, model, ctx, quant, None).err().map(|e| e.0)
+            let refused = build(&m, &Fit::default(), KvPrecision::F16, model, ctx, quant, None).err();
+            // The check made before benchmarking gives the same answer.
+            assert_eq!(precheck(model, ctx, quant).err(), refused);
+            refused.map(|e| e.0)
         };
         assert_eq!(code("qwen3-8b", Some(40_960), None), None);
         assert_eq!(code("qwen3-8b", Some(40_961), None), Some(2));
