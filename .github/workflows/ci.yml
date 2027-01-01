@@ -39,11 +39,6 @@ jobs:
       - run: rustup component add clippy
       - run: cargo test --workspace
       - run: cargo clippy --workspace --all-targets -- -D warnings
-      # The non-terminal promises, on every OS. Windows is the primary target
-      # market and the platform whose paths VERIFICATION.md records as least
-      # exercised; check.sh is bash and cannot run there, so this does.
-      - run: cargo build --release
-      - run: python3 scripts/contract_smoke.py target/release/zc
 
   # The catalog and the calibration dataset are the community contribution
   # surface, so a malformed file from a first-time contributor must fail here
@@ -76,25 +71,34 @@ jobs:
       # here keeps the number in the README auditable on every commit.
       - run: ./target/release/zc fit && (./target/release/zc gate || true)
 
-  # The TUI on a platform nobody developing this can run. VERIFICATION.md lists
-  # "the TUI on Linux" as never executed; a runner can allocate a pty, so this
-  # is the only thing that will execute it before a user does. Windows is
-  # excluded: it has no `fcntl`/`termios`, and the script skips there anyway.
-  tui:
+  # Everything that drives the release binary, beside `test` rather than after
+  # it: the two share no build output, and in sequence Windows was the job every
+  # pull request waited for.
+  smoke:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest]
+        os: [ubuntu-latest, macos-latest, windows-latest]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v7
       - run: cargo build --release
+      # The non-terminal promises, on every OS. Windows is the primary target
+      # market and the platform whose paths VERIFICATION.md records as least
+      # exercised; check.sh is bash and cannot run there, so this does.
+      - run: python3 scripts/contract_smoke.py target/release/zc
+      # The TUI on a platform nobody developing this can run. VERIFICATION.md
+      # lists "the TUI on Linux" as never executed; a runner can allocate a pty,
+      # so this is the only thing that will execute it before a user does.
+      # Windows is excluded: it has no `fcntl`/`termios`.
       # A cold CI runner benchmarks far slower than a laptop, and the first
       # frame only paints once the disk probe finishes.
-      - run: ZC_SMOKE_BOOT=90 python3 scripts/tui_smoke.py ./target/release/zc
-      # Cleanup that must survive a signal. POSIX-only; skips elsewhere.
-      - run: python3 scripts/signal_smoke.py ./target/release/zc
+      - if: runner.os != 'Windows'
+        run: ZC_SMOKE_BOOT=90 python3 scripts/tui_smoke.py ./target/release/zc
+      # Cleanup that must survive a signal. POSIX-only.
+      - if: runner.os != 'Windows'
+        run: python3 scripts/signal_smoke.py ./target/release/zc
 
   # `install.sh` is the path most users take and nothing else tests it. The
   # asset names it builds must match release.yml exactly; a mismatch means

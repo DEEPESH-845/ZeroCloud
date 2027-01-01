@@ -17,6 +17,9 @@ Everything a user downloads comes from one place: a git tag pushed to
         -F 'required_status_checks[contexts][]=test (ubuntu-latest)' \
         -F 'required_status_checks[contexts][]=test (macos-latest)' \
         -F 'required_status_checks[contexts][]=test (windows-latest)' \
+        -F 'required_status_checks[contexts][]=smoke (ubuntu-latest)' \
+        -F 'required_status_checks[contexts][]=smoke (macos-latest)' \
+        -F 'required_status_checks[contexts][]=smoke (windows-latest)' \
         -F 'enforce_admins=false' \
         -F 'required_pull_request_reviews=null' \
         -F 'restrictions=null'
