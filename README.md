@@ -96,6 +96,15 @@ still `zc`.
 
 ---
 
+### First-run warnings (Windows and macOS)
+
+Release binaries are not yet code-signed, so the first launch may show an operating-system warning. This is expected for an unsigned binary downloaded from GitHub Releases — it does not mean the binary is unsafe, but you should only proceed if you downloaded it from this repository's Releases page.
+
+- **Windows (SmartScreen):** if you see "Windows protected your PC", click **More info**, then **Run anyway**.
+- **macOS (Gatekeeper):** if macOS says the app "cannot be opened because the developer cannot be verified", right-click (or Control-click) the binary and choose **Open**, then confirm **Open** in the dialog. If it is still blocked, go to **System Settings → Privacy & Security** and click **Open Anyway** next to the blocked item.
+
+Prefer not to bypass a warning? Build from source with `cargo install --path crates/zc` instead — a locally built binary does not trigger these prompts.
+
 ## What it does
 
 | Command | Answers |
