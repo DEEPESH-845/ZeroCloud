@@ -400,33 +400,19 @@ pub fn object_at<'a>(src: &'a str, key: &str) -> Option<&'a str> {
 pub fn number_by_suffix(src: &str, suffix: &str) -> Option<f64> {
     let b = src.as_bytes();
     let mut i = 0;
-    let mut in_string = false;
     while i < b.len() {
-        if in_string {
-            if b[i] == b'\\' {
-                i += 2;
-                continue;
-            }
-            if b[i] == b'"' {
-                in_string = false;
-            }
+        if b[i] != b'"' {
             i += 1;
             continue;
         }
-        if b[i] == b'"' {
-            if let Some(close) = src[i + 1..].find('"') {
-                let key = &src[i + 1..i + 1 + close];
-                if key.ends_with(suffix)
-                    && let Some(v) = number(src, key)
-                {
-                    return Some(v);
-                }
-                i += close + 2;
-                continue;
-            }
-            in_string = true;
+        let end = string_end(b, i)?;
+        let key = &src[i + 1..end - 1];
+        if key.ends_with(suffix)
+            && let Some(v) = number(src, key)
+        {
+            return Some(v);
         }
-        i += 1;
+        i = end;
     }
     None
 }
@@ -597,5 +583,30 @@ mod tests {
         assert!(members("").is_empty());
         assert_eq!(unquote(r#""tab\tand \u00e9""#).as_deref(), Some("tab\tand é"));
         assert_eq!(unquote("12"), None);
+    }
+
+    /// Ollama sends a model's chat template ahead of its metadata. Ending a
+    /// string at an escaped quote put the scan out of step, so a template with
+    /// an odd number of them hid every key after it.
+    #[test]
+    fn a_suffix_is_found_after_an_escaped_quote() {
+        for template in [r#"say \""#, r#"\\"#, r#"\"a\" \""#, r#"{\"x.block_count\": 7"#, "{"] {
+            let s = format!(r#"{{"template":"{template}","model_info":{{"llama.block_count":32}}}}"#);
+            assert_eq!(number_by_suffix(&s, ".block_count"), Some(32.0), "{s}");
+        }
+        assert_eq!(number_by_suffix(r#"{"a":"never closed"#, "a"), None);
+    }
+
+    /// The same strings must not confuse the other scanners either.
+    #[test]
+    fn escaped_quotes_and_braces_stay_inside_their_string() {
+        let s = r#"{"a":{"t":"\"}] \\","n":1},"list":[{"t":"\"}]"},{"n":2}],"k\"":3,"z":4}"#;
+        assert_eq!(object_at(s, "a"), Some(r#"{"t":"\"}] \\","n":1}"#));
+        assert_eq!(array_objects(s, "list"), [r#"{"t":"\"}]"}"#, r#"{"n":2}"#]);
+        assert_eq!(number(s, "z"), Some(4.0));
+        let keys: Vec<String> = members(s).into_iter().map(|(k, _)| k).collect();
+        assert_eq!(keys, ["a", "list", "k\"", "z"]);
+        // A key's text inside a value, and as a bare value, is not the key.
+        assert_eq!(number(r#"{"a":"z", "b":"\"z\":1", "z" : 4}"#, "z"), Some(4.0));
     }
 }

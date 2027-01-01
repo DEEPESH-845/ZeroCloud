@@ -126,7 +126,17 @@ pub fn parse_show(s: &str, model: &InstalledModel) -> Option<ModelSpec> {
         return None;
     }
     let n_heads = json::number_by_suffix(s, ".attention.head_count").unwrap_or(0.0) as u32;
-    let n_kv_heads = json::number_by_suffix(s, ".attention.head_count_kv").unwrap_or(0.0) as u32;
+    // GGUF omits the KV count when attention is ungrouped, where it equals the
+    // head count. Hybrid models give one value per layer instead; no single
+    // number stands for that, so it is refused like any other missing geometry.
+    let n_kv_heads = match json::number_by_suffix(s, ".attention.head_count_kv") {
+        Some(v) => v as u32,
+        None if s.contains(".attention.head_count_kv\"") => return None,
+        None => n_heads,
+    };
+    if n_kv_heads == 0 {
+        return None;
+    }
 
     // Newer GGUFs state key_length explicitly. For older ones n_embd/n_heads
     // is the correct derivation.
@@ -149,7 +159,7 @@ pub fn parse_show(s: &str, model: &InstalledModel) -> Option<ModelSpec> {
     // math several-fold. Presence of the key is the signal.
     let attention = match json::number_by_suffix(s, ".attention.sliding_window").map(|v| v as u32) {
         Some(w) if w > 0 => Attention::Swa {
-            n_kv_heads: n_kv_heads.max(1),
+            n_kv_heads,
             head_dim,
             window: w,
             // Not always present. 6 matches Gemma 3's 5:1 local-to-global
@@ -160,26 +170,36 @@ pub fn parse_show(s: &str, model: &InstalledModel) -> Option<ModelSpec> {
                 .unwrap_or(6),
         },
         _ => Attention::Gqa {
-            n_kv_heads: n_kv_heads.max(1),
+            n_kv_heads,
             head_dim,
         },
     };
 
     let n_expert = json::number_by_suffix(s, ".expert_count").unwrap_or(0.0) as u32;
-    let moe = (n_expert > 0).then(|| {
-        let ff = json::number_by_suffix(s, ".expert_feed_forward_length").unwrap_or(0.0) as u64;
+    let moe = if n_expert > 0 {
+        // Mixtral-style files state only the plain width, which is the experts'.
+        // With neither, the experts cannot be sized and the model would be
+        // predicted as though it were dense.
+        let ff = [".expert_feed_forward_length", ".feed_forward_length"]
+            .iter()
+            .filter_map(|k| json::number_by_suffix(s, k))
+            .find(|&v| v > 0.0)? as u64;
         // gate + up + down projections, each n_embd x ff.
-        let expert_params = 3 * n_embd as u64 * ff;
-        let routed_total = expert_params * n_expert as u64 * n_layers as u64;
-        Moe {
+        let expert_params = (3 * n_embd as u64).saturating_mul(ff);
+        let routed_total = expert_params
+            .saturating_mul(n_expert as u64)
+            .saturating_mul(n_layers as u64);
+        Some(Moe {
             n_expert,
             n_active: json::number_by_suffix(s, ".expert_used_count").unwrap_or(2.0) as u32,
             expert_params,
             shared_params: params.saturating_sub(routed_total),
-        }
-    });
+        })
+    } else {
+        None
+    };
 
-    Some(ModelSpec {
+    let spec = ModelSpec {
         id: model.name.clone(),
         n_layers,
         n_embd,
@@ -197,7 +217,8 @@ pub fn parse_show(s: &str, model: &InstalledModel) -> Option<ModelSpec> {
             bytes: model.size_bytes,
             family: quant_family(&model.quant),
         }],
-    })
+    };
+    spec.is_plausible().then_some(spec)
 }
 
 pub fn parse_generate(s: &str, model: &str) -> RunStats {
@@ -310,6 +331,46 @@ mod tests {
         assert!(matches!(s.attention, Attention::Gqa { head_dim: 128, .. }));
     }
 
+    /// GGUF omits `head_count_kv` for a model without grouped-query attention,
+    /// where it equals `head_count`. Falling back to 1 made the KV cache of a
+    /// Llama 2 7B 32 times too small: 2 * 32 layers * 32 heads * 128 * 2 bytes
+    /// is 512 KiB per token, not 16.
+    #[test]
+    fn absent_kv_heads_mean_ungrouped_attention() {
+        let body = r#"{"model_info":{"llama.block_count":32,
+            "llama.embedding_length":4096,"llama.attention.head_count":32}}"#;
+        let s = parse_show(body, &model()).expect("spec");
+        assert_eq!(s.kv_bytes(1, zc_model::KvPrecision::F16), 512 * 1024);
+    }
+
+    /// Hybrid models state KV heads per layer, as an array. One number cannot
+    /// stand for it, and a model with no head count at all has no KV size.
+    #[test]
+    fn kv_heads_that_are_not_one_number_are_refused() {
+        let per_layer = r#"{"model_info":{"lfm2.block_count":3,"lfm2.embedding_length":1024,
+            "lfm2.attention.head_count":16,"lfm2.attention.head_count_kv":[0,8,0]}}"#;
+        assert!(parse_show(per_layer, &model()).is_none());
+        let none = r#"{"model_info":{"mamba.block_count":3,"mamba.embedding_length":1024}}"#;
+        assert!(parse_show(none, &model()).is_none());
+    }
+
+    /// Mixtral's GGUF has experts but no `expert_feed_forward_length`; their
+    /// width is the plain `feed_forward_length`. Read as 0, the experts vanished
+    /// and the model was predicted as dense. By hand: one expert is
+    /// 3 * 4096 * 14336 = 176,160,768, so 8 of them over 32 layers are 45.10B of
+    /// 46.70B, and top-2 activates 1.60B + 11.27B = 12.88B.
+    #[test]
+    fn mixtral_experts_take_the_plain_feed_forward_width() {
+        let body = r#"{"model_info":{"general.parameter_count":46702792704,
+            "llama.block_count":32,"llama.embedding_length":4096,
+            "llama.attention.head_count":32,"llama.attention.head_count_kv":8,
+            "llama.expert_count":8,"llama.expert_used_count":2,
+            "llama.feed_forward_length":14336}}"#;
+        let file = InstalledModel::new("mixtral:8x7b", 26_440_000_000, "Q4_K_M");
+        let s = parse_show(body, &file).expect("spec");
+        assert_eq!(s.active_params(), 46_702_792_704 - 6 * 32 * 176_160_768);
+    }
+
     #[test]
     fn unusable_metadata_returns_none() {
         assert!(parse_show("{}", &model()).is_none());
@@ -335,5 +396,72 @@ mod tests {
         let r = parse_generate(r#"{"done":false}"#, "m");
         assert_eq!(r.decode_tok_s, 0.0);
         assert!(r.prefill_tok_s.is_finite());
+    }
+
+    /// Nothing can be predicted from a file of no size, and "0.0 tok/s" would
+    /// read as a prediction.
+    #[test]
+    fn a_model_without_a_size_is_refused() {
+        let body = r#"{"model_info":{"general.parameter_count":4022468096,"qwen3.block_count":36,
+            "qwen3.embedding_length":2560,"qwen3.attention.head_count":40}}"#;
+        assert!(parse_show(body, &model()).is_some());
+        assert!(parse_show(body, &InstalledModel::new("m", 0, "Q4_K_M")).is_none());
+    }
+
+    /// Some files carry `sliding_window: 0` for "none". Taken as a window, the
+    /// KV cache would never grow and any context would seem to fit.
+    #[test]
+    fn a_window_of_zero_is_no_window() {
+        let body = r#"{"model_info":{"general.parameter_count":4022468096,"qwen3.block_count":36,
+            "qwen3.embedding_length":2560,"qwen3.attention.head_count":40,
+            "qwen3.attention.sliding_window":0}}"#;
+        let s = parse_show(body, &model()).expect("spec");
+        assert!(matches!(s.attention, Attention::Gqa { .. }), "{:?}", s.attention);
+    }
+
+    /// What each optional key gives when it is stated, and when it is absent or
+    /// 0, which some converters write for "not stated".
+    #[test]
+    fn optional_metadata_is_read_or_falls_back() {
+        let show = |extra: &str| {
+            let body = format!(
+                r#"{{"model_info":{{"general.parameter_count":1000000000,"gemma3.block_count":12,
+                "gemma3.embedding_length":1024,"gemma3.attention.head_count":8,
+                "gemma3.attention.sliding_window":512{extra}}}}}"#
+            );
+            parse_show(&body, &model()).expect("spec")
+        };
+        let facts = |s: &ModelSpec| match s.attention {
+            Attention::Swa { head_dim, global_every, .. } => {
+                (head_dim, global_every, s.n_vocab, s.n_ctx_train)
+            }
+            ref a => panic!("{a:?}"),
+        };
+        let keys = |dim, every, vocab, ctx| {
+            format!(
+                r#","gemma3.attention.key_length":{dim},"gemma3.attention.sliding_window_pattern":{every},
+                "gemma3.vocab_size":{vocab},"gemma3.context_length":{ctx}"#
+            )
+        };
+        assert_eq!(facts(&show(&keys(256, 4, 262_144, 131_072))), (256, 4, 262_144, Some(131_072)));
+        // 1024 / 8 heads = 128.
+        assert_eq!(facts(&show(&keys(0, 0, 0, 0))), (128, 6, 32_000, None));
+        assert_eq!(facts(&show("")), (128, 6, 32_000, None));
+    }
+
+    /// The header is someone else's file. Sizing its experts must not overflow
+    /// before the result can be refused.
+    #[test]
+    fn absurd_expert_metadata_is_refused() {
+        for (experts, width) in [("8", "1e300"), ("4294967295", "4294967295")] {
+            let body = format!(
+                r#"{{"model_info":{{"general.parameter_count":1000000000,"llama.block_count":32,
+                "llama.embedding_length":4096,"llama.attention.head_count":32,
+                "llama.expert_count":{experts},"llama.feed_forward_length":{width}}}}}"#
+            );
+            assert!(parse_show(&body, &model()).is_none(), "{experts} x {width}");
+        }
+        let no_layers = r#"{"model_info":{"a.block_count":0,"a.embedding_length":64,"a.attention.head_count":4}}"#;
+        assert!(parse_show(no_layers, &model()).is_none());
     }
 }

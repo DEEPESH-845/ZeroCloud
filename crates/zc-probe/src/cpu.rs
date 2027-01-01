@@ -474,4 +474,34 @@ mod tests {
         assert_eq!(split_tiers(&[0; 4]), (4, 0), "homogeneous");
         assert_eq!(split_tiers(&[]), (0, 0));
     }
+
+    /// The thread count decides which bandwidth figure every prediction uses.
+    /// Efficiency cores straggle and hyperthreads share the same ports, so
+    /// neither is ever counted, and a failed topology read must not give zero.
+    #[test]
+    fn inference_threads_are_fast_physical_cores() {
+        let cpu = |physical, logical, p_cores, e_cores| {
+            super::Cpu {
+                brand: String::new(),
+                physical,
+                logical,
+                p_cores,
+                e_cores,
+                smt: false,
+                llc_bytes: 0,
+                cache_line: 64,
+                features: Default::default(),
+                recommended_threads: 0,
+                raw: Vec::new(),
+            }
+            .finish()
+        };
+        let hybrid = cpu(14, 20, 6, 8);
+        assert_eq!((hybrid.recommended_threads, hybrid.smt), (6, true));
+        let uniform = cpu(8, 16, 8, 0);
+        assert_eq!((uniform.recommended_threads, uniform.smt), (8, true));
+        let no_smt = cpu(4, 4, 4, 0);
+        assert_eq!((no_smt.recommended_threads, no_smt.smt), (4, false));
+        assert_eq!(cpu(0, 0, 0, 0).recommended_threads, 1);
+    }
 }

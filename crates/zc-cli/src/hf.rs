@@ -172,8 +172,10 @@ pub fn parse(id: &str, api: &str, config: &str) -> Result<Fetched, String> {
                 continue;
             }
             let per = dtype_bytes(tag).ok_or(format!("unrecognised dtype {tag}"))?;
-            weight_bytes += n * per;
-            total_params += n;
+            // Saturating: the counts are the repo's word, and a sum pinned at
+            // the top is refused below.
+            weight_bytes = weight_bytes.saturating_add(n.saturating_mul(per));
+            total_params = total_params.saturating_add(n);
             seen.push((tag.to_string(), n));
         }
     }
@@ -189,7 +191,7 @@ pub fn parse(id: &str, api: &str, config: &str) -> Result<Fetched, String> {
 
     let n_ctx_train = cfg_num("max_position_embeddings").filter(|v| *v > 0);
 
-    Ok(Fetched {
+    let f = Fetched {
         spec: ModelSpec {
             id: id.to_string(),
             n_layers,
@@ -205,7 +207,11 @@ pub fn parse(id: &str, api: &str, config: &str) -> Result<Fetched, String> {
         },
         weight_bytes,
         dtypes,
-    })
+    };
+    if !f.spec.is_plausible() {
+        return Err("the repo's metadata describes no possible model".to_string());
+    }
+    Ok(f)
 }
 
 pub fn fetch_model(id: &str) -> Result<Fetched, String> {
@@ -422,5 +428,37 @@ mod tests {
                 head_dim: 128
             }
         ));
+    }
+
+    /// The counts and dimensions are whatever the repo's owner wrote. Two dtypes
+    /// at the top of the range used to overflow the sum, and so a debug build
+    /// aborted and a release build reported a tiny model.
+    #[test]
+    fn impossible_metadata_is_refused() {
+        let api = r#"{"safetensors":{"parameters":{"BF16":1e300,"F32":1e300}}}"#;
+        assert!(parse("a/b", api, CFG).is_err());
+        for (from, to) in [
+            (r#""num_hidden_layers":32"#, r#""num_hidden_layers":0"#),
+            (r#""hidden_size":4096"#, r#""hidden_size":4294967295"#),
+            (r#""num_key_value_heads":8"#, r#""num_key_value_heads":1e300"#),
+            (r#""vocab_size":128256"#, r#""vocab_size":0"#),
+        ] {
+            let cfg = CFG.replace(from, to);
+            assert_ne!(cfg, CFG);
+            assert!(parse("a/b", API, &cfg).is_err(), "{to} accepted");
+        }
+    }
+
+    /// Llama 3.1 8B in BF16 is 14.96 GiB and needs 0.22 GiB of buffers, with
+    /// 128 KiB of KV per token. Both sides of the line, and the trained cap.
+    #[test]
+    fn the_verdict_follows_the_budget() {
+        let f = parse("a/b", API, CFG).unwrap();
+        let at = |gib: u64| render(&f, gib << 30, zc_model::KvPrecision::F16, 512);
+        assert!(at(8).contains("7.18 GiB over budget"), "{}", at(8));
+        // 16 - 14.957 - 0.219 = 0.824 GiB, which is 6751 tokens.
+        assert!(at(16).contains("up to 6K context"), "{}", at(16));
+        assert!(at(64).contains("up to 128K context"), "{}", at(64));
+        assert!(at(64).contains("capped by what the model was trained for"));
     }
 }

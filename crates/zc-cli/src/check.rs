@@ -181,7 +181,7 @@ pub fn run_hf(m: &Machine, kv: KvPrecision, repo: &str) -> i32 {
     print!("{}", zc_report::text::render(&empty));
     print!(
         "{}",
-        crate::hf::render(&fetched, m.budget_idle, kv, UBATCH)
+        crate::hf::render(&fetched, m.hw.pool_bytes(), kv, UBATCH)
     );
     0
 }
